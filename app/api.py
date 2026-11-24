@@ -651,6 +651,8 @@ class MetricOut(BaseModel):
     dri: Optional[str] = None
     start_week: str
     is_key: bool
+    hide_on_tv: bool = Field(description="Left off the TV; still on the board, in "
+                                         "check-ins and in totals")
     archived_at: Optional[str] = None
 
 
@@ -674,6 +676,8 @@ class MetricPatchIn(BaseModel):
     direction: Optional[Literal["up", "down"]] = None
     rollup: Optional[Literal["sum", "average"]] = Field(None, description="numeric metrics only")
     is_key: Optional[bool] = None
+    hide_on_tv: Optional[bool] = Field(None, description="true leaves it off the TV "
+                                       "(a client on maintenance); it stays on the board")
     start_week: Optional[str] = Field(None, description="Monday tracking starts")
 
 
@@ -816,10 +820,10 @@ def _metric_out(con: sqlite3.Connection, metric_id: int) -> dict:
     r = con.execute(
         """SELECT m.id, m.name, m.section_id, s.name AS section, m.metric_type, m.rollup,
                   m.direction, m.unit, m.dri_user_id, u.display_name AS dri,
-                  m.start_week, m.is_key, m.archived_at
+                  m.start_week, m.is_key, m.hide_on_tv, m.archived_at
            FROM metrics m JOIN sections s ON s.id = m.section_id
            LEFT JOIN users u ON u.id = m.dri_user_id WHERE m.id = ?""", (metric_id,)).fetchone()
-    return {**dict(r), "is_key": bool(r["is_key"])}
+    return {**dict(r), "is_key": bool(r["is_key"]), "hide_on_tv": bool(r["hide_on_tv"])}
 
 
 def _section_or_422(con: sqlite3.Connection, section_id: int) -> None:
@@ -873,7 +877,7 @@ def create_metric(body: MetricIn, request: Request, con: sqlite3.Connection = De
 @router.patch("/metrics/{metric_id}", tags=["Admin"], summary="Change a metric",
               responses={200: {"model": MetricOut}, **_errors(401, 403, 404, 409, 422)},
               description="Changes only the fields sent: rename, move section, "
-                          "reassign or clear the owner, and so on. The type cannot "
+                          "reassign or clear the owner, take it off the TV, and so on. The type cannot "
                           "change, since the numbers already written would stop "
                           "meaning anything; archive it and add a new one. Works on "
                           "archived metrics too. Needs an admin token.")
@@ -884,7 +888,8 @@ def update_metric(body: MetricPatchIn, request: Request,
     _admin(request, con)
     m = _metric_row(con, metric_id)
     sent = body.model_fields_set
-    for field in ("name", "section_id", "direction", "rollup", "is_key", "start_week"):
+    for field in ("name", "section_id", "direction", "rollup", "is_key", "hide_on_tv",
+                  "start_week"):
         if field in sent and getattr(body, field) is None:
             raise HTTPException(422, f"{field} cannot be null")
     section_id = body.section_id if "section_id" in sent else m["section_id"]
@@ -903,13 +908,14 @@ def update_metric(body: MetricPatchIn, request: Request,
         raise HTTPException(409, f"{name} already exists in this section")
     con.execute(
         """UPDATE metrics SET name=?, section_id=?, dri_user_id=?, unit=?, direction=?,
-                              rollup=?, is_key=?, start_week=? WHERE id=?""",
+                              rollup=?, is_key=?, hide_on_tv=?, start_week=? WHERE id=?""",
         (name, section_id,
          body.dri_user_id if "dri_user_id" in sent else m["dri_user_id"],
          ((body.unit or "").strip() or None) if "unit" in sent else m["unit"],
          body.direction if "direction" in sent else m["direction"],
          body.rollup if "rollup" in sent else m["rollup"],
          int(body.is_key) if "is_key" in sent else m["is_key"],
+         int(body.hide_on_tv) if "hide_on_tv" in sent else m["hide_on_tv"],
          start, metric_id))
     return _metric_out(con, metric_id)
 

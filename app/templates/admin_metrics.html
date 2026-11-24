@@ -169,6 +169,7 @@
                     aria-pressed="{{ 'true' if m['is_key'] else 'false' }}">&#9733;</button>
           </form>
           <a class="met-name" href="/m/{{ m['id'] }}">{{ m['name'] }}</a>
+          {% if m['hide_on_tv'] %}<span class="chip off" title="Hidden on the TV; still on the board">not on TV</span>{% endif %}
         </td>
         <td>
           {# Picked in place and saved on change: reassigning was only possible

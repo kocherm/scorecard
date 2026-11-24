@@ -42,6 +42,10 @@
       <input type="checkbox" name="is_key" value="1" {% if m['is_key'] %}checked{% endif %} style="width:auto">
       Key metric (leading indicator: bolded and starred on the scorecard)
     </label>
+    <label style="display:flex; align-items:center; gap:8px; margin-top:8px">
+      <input type="checkbox" name="hide_on_tv" value="1" {% if m['hide_on_tv'] %}checked{% endif %} style="width:auto">
+      Hide on TV (e.g. a client on maintenance) - stays on the board, in check-ins and in totals
+    </label>
     <div style="margin-top:16px; display:flex; gap:10px">
       <button class="btn" type="submit">Save</button>
       <a class="btn secondary" href="/admin/metrics">Cancel</a>

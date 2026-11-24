@@ -102,6 +102,7 @@ async def lifespan(app: FastAPI):
         dbm.init_db(con)
         # migration for DBs created before the is_key column existed
         _add_column(con, "ALTER TABLE metrics ADD COLUMN is_key INTEGER NOT NULL DEFAULT 0")
+        _add_column(con, "ALTER TABLE metrics ADD COLUMN hide_on_tv INTEGER NOT NULL DEFAULT 0")
         # migration for DBs created before api_tokens.scope allowed 'admin'
         if add_admin_scope.needs_migration(con):
             add_admin_scope.migrate(con)
@@ -1709,6 +1710,7 @@ def edit_metric(request: Request, metric_id: int, section_id: int = Form(...),
                 unit: str = Form(""), direction: str = Form("up"),
                 dri_user_id: str = Form(""), start_week: str = Form(...),
                 sort_order: int = Form(0), is_key: str = Form(""),
+                hide_on_tv: str = Form(""),
                 user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
     """Through admin_ops, like the API: a type change on a metric with entries
     (every entry would stop scoring) and a second live name in the section are
@@ -1722,14 +1724,15 @@ def edit_metric(request: Request, metric_id: int, section_id: int = Form(...),
             con, metric_id, section_id=section_id, name=name, metric_type=metric_type,
             rollup=rollup, direction=direction, unit=unit or None,
             dri_user_id=int(dri_user_id) if dri_user_id else None,
-            start_week=start, sort_order=sort_order, is_key=bool(is_key))
+            start_week=start, sort_order=sort_order, is_key=bool(is_key),
+            hide_on_tv=bool(hide_on_tv))
     except ValueError as e:   # admin_ops.Conflict is a ValueError
         # Re-show what they typed, except the refused type.
         shown = {**dict(m), "section_id": section_id, "name": name, "unit": unit,
                  "rollup": rollup, "direction": direction,
                  "dri_user_id": int(dri_user_id) if dri_user_id else None,
                  "start_week": start.isoformat(), "sort_order": sort_order,
-                 "is_key": 1 if is_key else 0}
+                 "is_key": 1 if is_key else 0, "hide_on_tv": 1 if hide_on_tv else 0}
         if admin_ops.type_change_refused(con, metric_id, m["metric_type"], metric_type):
             shown["metric_type"] = m["metric_type"]
         else:

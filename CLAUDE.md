@@ -217,6 +217,14 @@ Slack app manifest). Check `git grep` before every commit.
   asked for. On the TV the number's font is sized from its glyph count via
   --len and container-query units (cqw): vh alone truncated every $ figure,
   because a 16:9 panel runs out of width long before height.
+- metrics.hide_on_tv (Admin edit form, PATCH /api/v1/metrics) is TV-ONLY:
+  build_tv drops the row from `columns` (so Board, Key and Clients), its card
+  from `actions`, and recounts the header with grid.summarize over the rest.
+  Everything else - board, check-in, nudges, sweeps, breakdown sums, CEO
+  slot lookups through TvVM.rows - is untouched. It is not a hidden SECTION:
+  that takes a metric off the board and out of check-in, which a client on
+  maintenance still needs. Keep new TV surfaces reading `columns`/`actions`
+  rather than `rows`, or a hidden metric comes back.
 - /ceo is the CEO view as a PAGE (sidebar, everyone who can see the board),
   drawn from the same build_ceo as the TV view. Two rules: slots may point into
   a HIDDEN section - hidden means off the board, check-in and nudges, not

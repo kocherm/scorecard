@@ -125,7 +125,7 @@ def type_change_refused(con: sqlite3.Connection, metric_id: int,
 def update_metric(con: sqlite3.Connection, metric_id: int, *, section_id: int,
                   name: str, metric_type: str, rollup: Optional[str], direction: str,
                   unit: Optional[str], dri_user_id: Optional[int], start_week: date,
-                  sort_order: int, is_key: bool) -> None:
+                  sort_order: int, is_key: bool, hide_on_tv: bool) -> None:
     """The admin edit form's write. Raises Conflict for a type change on a
     metric with entries, or a second live row with this name in the section;
     ValueError for an empty name."""
@@ -141,12 +141,13 @@ def update_metric(con: sqlite3.Connection, metric_id: int, *, section_id: int,
         raise Conflict(f"{name} already exists in this section")
     con.execute(
         """UPDATE metrics SET section_id=?, name=?, metric_type=?, rollup=?, direction=?,
-                              unit=?, dri_user_id=?, start_week=?, sort_order=?, is_key=?
+                              unit=?, dri_user_id=?, start_week=?, sort_order=?, is_key=?,
+                              hide_on_tv=?
            WHERE id=?""",
         (section_id, name, metric_type,
          (rollup or "sum") if metric_type == "numeric" else None,
          direction, unit or None, dri_user_id, start_week.isoformat(), sort_order,
-         1 if is_key else 0, metric_id))
+         1 if is_key else 0, 1 if hide_on_tv else 0, metric_id))
 
 
 def save_target(con: sqlite3.Connection, metric_id: int, year: int, quarter: int,

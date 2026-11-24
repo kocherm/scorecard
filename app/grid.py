@@ -49,6 +49,7 @@ class Row:
     escalation: int
     has_131: bool
     latest_131_week: Optional[str]
+    hide_on_tv: bool = False  # off the TV only; everywhere else as normal
 
 
 @dataclass
@@ -69,6 +70,30 @@ class Summary:
     other: int = 0
     red_names: list[str] = field(default_factory=list)    # "Metric (DRI)"
     stale_names: list[str] = field(default_factory=list)  # "Metric (DRI)"
+
+
+def summarize(rows) -> Summary:
+    """Count rows by last closed week's state. One counter for the board and
+    the TV, so the TV - which leaves out hide_on_tv rows - counts the same way
+    over a shorter list rather than with a second set of rules."""
+    s = Summary()
+    for r in rows:
+        owned_name = f"{r.name} ({r.dri_name})" if r.dri_name != "-" else r.name
+        if r.last_state == "green":
+            s.green += 1
+        elif r.last_state == "yellow":
+            s.yellow += 1
+        elif r.last_state == "red":
+            s.red += 1
+            s.red_names.append(owned_name)
+        elif r.last_state == "stale":
+            s.stale += 1
+            s.stale_names.append(owned_name)
+        elif r.last_state == "pending":
+            s.pending += 1
+        else:
+            s.other += 1
+    return s
 
 
 @dataclass
@@ -215,7 +240,6 @@ def build_grid(con: sqlite3.Connection, now: datetime,
         y, q = wk.quarter_of(w)
         return sc.target_for_week(w, targets.get((mid, y, q)))
 
-    summary = Summary()
     section_vms: list[SectionVM] = []
     for s in sections:
         vm = SectionVM(id=s["id"], name=s["name"], icon=s["icon"] or "chart")
@@ -282,22 +306,6 @@ def build_grid(con: sqlite3.Connection, now: datetime,
 
             closed_state = sc.cell_state(info, closed, closed_entry,
                                          target_for(m["id"], closed), now, tz)
-            owned_name = (f"{m['name']} ({m['dri_name']})" if m["dri_name"]
-                          else m["name"])
-            if closed_state == sc.CellState.GREEN:
-                summary.green += 1
-            elif closed_state == sc.CellState.YELLOW:
-                summary.yellow += 1
-            elif closed_state == sc.CellState.RED:
-                summary.red += 1
-                summary.red_names.append(owned_name)
-            elif closed_state == sc.CellState.STALE:
-                summary.stale += 1
-                summary.stale_names.append(owned_name)
-            elif closed_state == sc.CellState.PENDING:
-                summary.pending += 1
-            else:
-                summary.other += 1
 
             has_131 = (m["id"], closed.isoformat()) in otos
             vm.rows.append(Row(
@@ -313,13 +321,14 @@ def build_grid(con: sqlite3.Connection, now: datetime,
                 spark=spark, red_streak=streak,
                 escalation=sc.escalation_level(streak), has_131=has_131,
                 latest_131_week=closed.isoformat() if streak >= 1 else None,
+                hide_on_tv=bool(m["hide_on_tv"]),
             ))
         section_vms.append(vm)
 
     return GridVM(weeks=weeks, bands=bands, current_week=cur_week,
                   last_closed=wk.last_closed_week(now, tz),
                   sections=section_vms, quarter_label=wk.quarter_label(cur_week),
-                  summary=summary)
+                  summary=summarize(r for v in section_vms for r in v.rows))
 
 
 # ---------------------------------------------------------------- TV view model
@@ -363,6 +372,7 @@ class BoardRow:
     target_raw: Optional[float] = None
     direction: str = "up"
     unit: Optional[str] = None
+    hide_on_tv: bool = False
 
 
 @dataclass
@@ -648,7 +658,7 @@ def _board_rows(con: sqlite3.Connection, vm: GridVM) -> list[BoardRow]:
                             if row.metric_type == "numeric"
                             and isinstance(latest_raw, (int, float)) else None),
                 target_raw=(use_target if row.metric_type == "numeric" else None),
-                direction=row.direction, unit=row.unit))
+                direction=row.direction, unit=row.unit, hide_on_tv=row.hide_on_tv))
     return rows
 
 
@@ -688,7 +698,15 @@ def build_tv(con: sqlite3.Connection, now: datetime) -> TvVM:
     rows = _board_rows(con, vm)
     targets_by_metric = _current_targets(con, vm)
 
-    actions = build_actions(con, vm)
+    # hide_on_tv (a client on maintenance, say) leaves the TV entirely: its
+    # row, its card in "Act on this" and its dot in the header counts. It
+    # stays in `rows`, which the CEO view looks slots up in, and everywhere
+    # off the TV - board, check-in, nudges, sums.
+    off_tv = {r.metric_id for s in vm.sections for r in s.rows if r.hide_on_tv}
+    if off_tv:
+        vm.summary = summarize(r for s in vm.sections for r in s.rows
+                               if r.metric_id not in off_tv)
+    actions = [a for a in build_actions(con, vm) if a.metric_id not in off_tv]
 
     # ---- goal band: explicit setting wins, else detect a metric named "MRR"
     mrr = None
@@ -755,7 +773,8 @@ def build_tv(con: sqlite3.Connection, now: datetime) -> TvVM:
     # ---- group into sections and lay out two balanced columns; worst-first
     # sort and green-overflow folding happen in _layout_board. The goal
     # metric keeps its row only when the band cannot render.
-    board = [r for r in rows if not (mrr and r.metric_id == mrr_metric_id)]
+    board = [r for r in rows if r.metric_id not in off_tv
+             and not (mrr and r.metric_id == mrr_metric_id)]
     groups: list[BoardSection] = []
     for r in board:
         if not groups or groups[-1].name != r.section:

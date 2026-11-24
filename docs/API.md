@@ -1,6 +1,6 @@
 # Scorecard API reference
 
-Version 1.3 &middot; Base path `/api/v1` &middot; JSON over HTTPS
+Version 1.4 &middot; Base path `/api/v1` &middot; JSON over HTTPS
 
 The Scorecard API lets integrations read the scored company scorecard and write
 weekly numbers into it: an n8n flow copying figures from your accounting tool,
@@ -695,7 +695,7 @@ curl -X POST https://scorecard.example.com/api/v1/metrics \
 {"id": 41, "name": "Delta Wellness", "section_id": 1, "section": "Client Health",
  "metric_type": "status", "rollup": null, "direction": "up", "unit": null,
  "dri_user_id": 7, "dri": "Sam Rivera", "start_week": "2026-09-28",
- "is_key": false, "archived_at": null}
+ "is_key": false, "hide_on_tv": false, "archived_at": null}
 ```
 
 **Errors:** `401`; `403`; `409` `... already exists in this section`;
@@ -718,6 +718,7 @@ metrics.
 | `direction` | `"up"` or `"down"` | |
 | `rollup` | `"sum"` or `"average"` | Numeric metrics only |
 | `is_key` | boolean | |
+| `hide_on_tv` | boolean | `true` leaves it off the TV, for example a client on maintenance. It stays on the board, in check-ins, in nudges and in totals |
 | `start_week` | string (Monday) | Cannot be in the future |
 
 `metric_type` cannot be changed, because the numbers already written would stop
@@ -858,6 +859,13 @@ scope.
   **Admin > API tokens**.
 
 ## Changelog
+
+**1.4.0** (November 2026)
+
+- `PATCH /metrics/{metric_id}` takes `hide_on_tv`, and every metric response
+  (`POST /metrics`, `PATCH /metrics/{metric_id}`) includes it. A metric with
+  `hide_on_tv: true` is left off the TV - its row, its "Act on this" card and
+  its place in the TV's header counts - and nowhere else.
 
 **1.3.0** (October 2026)
 
