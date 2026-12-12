@@ -35,7 +35,7 @@ from migrate import session_scope
 from migrate import ux_simplify
 
 from . import (admin_ops, alerts, ceo as ceom, channels, db as dbm, demo, entry_ops,
-               grid as gridm, passkeys, readiness, weeks as wk)
+               features, grid as gridm, passkeys, readiness, weeks as wk)
 from . import export as exportm, hints
 from .api import router as api_router
 from .api_docs import router as api_docs_router
@@ -305,13 +305,36 @@ def favicon() -> FileResponse:
 
 
 def render(request: Request, name: str, **ctx) -> HTMLResponse:
+    # Full pages carry the screenshot-mode banner (base.html includes it), so
+    # they need to know whether it is on. Partials ("_x.html", htmx swaps)
+    # never show it, so they skip the read.
+    if not name.startswith("_") and not hasattr(request.state, "screenshot_mode"):
+        request.state.screenshot_mode = _screenshot_mode_now()
     return templates.TemplateResponse(request, name, ctx)
 
 
-# ---------------------------------------------------------------- demo mode
+# ---------------------------------------------------------- screenshot mode
+def _shot_on(con: sqlite3.Connection) -> bool:
+    """Screenshot mode (was "demo data"), past its midnight cut-off reading
+    as off. Every read goes through features; the settings key is not read
+    raw anywhere else."""
+    return features.screenshot_mode_on(con, datetime.now(timezone.utc))
+
+
+def _screenshot_mode_now() -> bool:
+    """For the banner. Its own short read-only connection: render() has no
+    connection to hand, and a SELECT under WAL never waits on the request's
+    write lock."""
+    try:
+        with dbm.get_db() as con:
+            return _shot_on(con)
+    except sqlite3.Error:
+        return False
+
+
 def data_db_dep(con: sqlite3.Connection = Depends(db_dep)):
     """Connection the board surfaces (grid, TV, cells, 1-3-1s) read AND write.
-    Normally the real DB; the throwaway demo DB while 'Display Demo Data' is
+    Normally the real DB; the throwaway demo DB while Screenshot mode is
     on. Auth, admin pages, alerts, and the JSON API always use db_dep - the
     toggle itself lives in the real DB, so real data can never be touched
     through a demo surface.
@@ -320,7 +343,7 @@ def data_db_dep(con: sqlite3.Connection = Depends(db_dep)):
     the SAME real connection the auth guard already used. A second connection
     here would deadlock: the auth guard's last_seen_at update holds the write
     lock until its dependency teardown, which only runs after the response."""
-    if dbm.get_setting(con, "display_demo_data", "0") != "1":
+    if not _shot_on(con):
         yield con
         return
     months = dbm.get_setting(con, "display_months", "2")
@@ -454,7 +477,7 @@ def login(request: Request, email: str = Form(...), password: str = Form(...),
     # Suppressed in demo mode: /checkin would show demo data, and steering
     # someone there to "fix" real numbers would be a lie.
     if (dest == "/" and row["role"] != "viewer"
-            and dbm.get_setting(con, "display_demo_data", "0") != "1"
+            and not _shot_on(con)
             and entry_ops.missing_due_metrics(con, row["id"],
                                               datetime.now(timezone.utc))):
         dest = "/checkin"
@@ -744,7 +767,7 @@ def grid_page(request: Request, user=Depends(require_viewer),
                   actions=gridm.build_actions(con, vm),
                   actor_id=_data_actor_id(con, user),
                   can_edit=user["role"] in ("editor", "admin"),
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1",
+                  demo_on=_shot_on(real),
                   display_token=dbm.get_setting(real, "display_token"))
 
 
@@ -766,7 +789,7 @@ def ceo_page(request: Request, rpe: str = "month", user=Depends(require_viewer),
                   rpe=gridm.build_rpe(con, ceo, now, annual=(rpe == "year")),
                   breakdown_slots=ceom.BREAKDOWN_SLOTS,
                   can_edit=user["role"] in ("editor", "admin"),
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1",
+                  demo_on=_shot_on(real),
                   on_tv="ceo" in _enabled_views(real),
                   display_token=dbm.get_setting(real, "display_token"))
 
@@ -1068,7 +1091,7 @@ def checkin_page(request: Request, t: str = "", saved: str = "", week: str = "",
                   sel_week=(sel or vm.last_closed), is_early=bool(sel),
                   flash=(f"Caught up {n} number{'' if n == '1' else 's'}."
                          if n else None),
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1")
+                  demo_on=_shot_on(real))
 
 
 @app.post("/checkin/{metric_id}/{week}", response_class=HTMLResponse)
@@ -1120,7 +1143,7 @@ def checkin_catchup(request: Request, err: str = "", user=Depends(require_editor
     return render(request, "checkin_catchup.html", user=user, vm=vm,
                   active="checkin", items=items, weeks=weeks, cells=cells,
                   prog=prog, flash=err or None, flash_kind="err",
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1")
+                  demo_on=_shot_on(real))
 
 
 async def raw_form(request: Request) -> dict:
@@ -1203,7 +1226,7 @@ def metric_page(metric_id: int, request: Request, year: int = 0, quarter: int = 
     # "Enter" is only offered to the person whose page it would actually work
     # on: /checkin lists the metrics you own, so an editor who is not the DRI
     # would follow the link and find the metric missing.
-    demo_on = dbm.get_setting(real, "display_demo_data", "0") == "1"
+    demo_on = _shot_on(real)
     # Admins re-own the metric right here, where its owner is shown. Not in
     # demo mode: the page reads the demo db, and its ids mean nothing in the real one.
     owners = (real.execute("SELECT id, display_name FROM users WHERE is_active = 1 "
@@ -1500,12 +1523,15 @@ def display_body(request: Request, token: str = "", view: str = "",
 
 # ---------------------------------------------------------------- admin
 @app.get("/admin", response_class=HTMLResponse)
-def admin_root(user=Depends(require_admin)):
-    """Health first, structure second. Opening Admin used to drop you into the
-    metric editor - the answer to "what shall I change?" before the answer to
-    "does any of this work?". Setup & status reads live state and is also the
-    page a half-configured instance needs on its first day."""
-    return RedirectResponse("/admin/status", status_code=303)
+def admin_root(user=Depends(require_admin),
+               con: sqlite3.Connection = Depends(db_dep)):
+    """Metrics is what an admin opens Admin for, week to week. Only when
+    something is broken does Admin open on Settings instead, whose "Needs
+    fixing" strip lists it with a Fix button per line. Local checks plus the
+    cached Slack answers only: no network on the way in."""
+    if readiness.needs_fixing(con, datetime.now(timezone.utc)):
+        return RedirectResponse("/admin/settings", status_code=303)
+    return RedirectResponse("/admin/metrics", status_code=303)
 
 
 def _metric_writers(con: sqlite3.Connection) -> dict[int, dict]:
@@ -2315,8 +2341,9 @@ def admin_activity(request: Request, who: str = "", metric: str = "",
 def _status_page(request: Request, user, con: sqlite3.Connection,
                  matched: str = "", proposal=None, proposal_error=None):
     now = datetime.now(timezone.utc)
+    checks = readiness.sort_checks(readiness.local_checks(con, now))
     return render(request, "admin_status.html", user=user, active="status",
-                  checks=readiness.local_checks(con, now),
+                  checks=checks,
                   network=readiness.network_checks(con, now),
                   sweeps=readiness.sweep_runs(con, now),
                   proposal=proposal, proposal_error=proposal_error,
@@ -2357,56 +2384,177 @@ def admin_status_apply_ids(pair: list[str] = Form([]), user=Depends(require_admi
 
 
 # ---------------- settings
-@app.get("/admin/settings", response_class=HTMLResponse)
-def admin_settings(request: Request, saved: str = "", tab: str = "",
-                   user=Depends(require_admin),
-                   con: sqlite3.Connection = Depends(db_dep)):
+# Settings is ONE page of groups (no tabs): a busy admin comes in for one
+# thing, and the thing was always on the other tab. Every row has an id, and
+# every save comes back to it with "Saved" beside it. Rows live in
+# _settings_row.html when htmx re-renders them in place (switches, ticks,
+# selects); the rest are plain forms that redirect back to their anchor.
+SETTINGS_GROUPS = (
+    ("g-tv", "TV"), ("g-ceo", "CEO metrics"), ("g-rem", "Reminders"),
+    ("g-red", "Red numbers"), ("g-board", "Board"),
+    ("g-shot", "Screenshot mode"), ("g-conn", "Connections"))
+SETTINGS_ANCHORS = frozenset({
+    "tv-display", "tv-views", "screensaver", "goal-band", "tv-preview",
+    "ceo-visibility", "ceo-view", "ceo-breakdown", "ceo-headcount",
+    "nudges", "late-list", "red-alert", "public-url", "test-reminder",
+    "oto", "display-window", "screenshot",
+    "slack", "channels", "teams", "twilio", "gchat", "telegram",
+    "api-keys", "activity",
+} | {g for g, _ in SETTINGS_GROUPS})
+# The three old tabs, for ?tab= links still out there (bookmarks, /ceo).
+SETTINGS_OLD_TABS = {"display": "g-tv", "notify": "g-rem", "advanced": "g-shot"}
+# Old panel ids that were renamed.
+SETTINGS_RENAMED = {"demo": "screenshot"}
+
+# Switches that save on tap. name -> (row it lives on, settings key).
+SETTINGS_SWITCHES = {
+    "nudges": ("nudges", "nudges_enabled"),
+    "alerts": ("late-list", "alerts_enabled"),
+    "screensaver": ("screensaver", "screensaver_enabled"),
+    "oto": ("oto", features.OTO_KEY),
+}
+# One switch can sit on two rows ("alerts" is both the Wednesday late list and
+# the red-number alert - one setting gates every sweep), and the Monday row
+# says when the master switch is off. A save re-renders every row it changes.
+SWITCH_ROWS = {
+    "nudges": ("nudges",),
+    "alerts": ("late-list", "red-alert", "nudges"),
+    "screensaver": ("screensaver",),
+    "oto": ("oto",),
+}
+
+# "Send me a test reminder" result codes -> what the row says.
+NUDGE_TEST = ("sent", "noid", "notready", "failed")
+
+
+def _is_htmx(request: Request) -> bool:
+    return request.headers.get("HX-Request") == "true"
+
+
+def _live_token_count(con: sqlite3.Connection) -> int:
+    return con.execute(
+        """SELECT COUNT(*) c FROM api_tokens WHERE revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > datetime('now'))""").fetchone()["c"]
+
+
+def _connection_chips(con: sqlite3.Connection, slack_verify) -> dict[str, tuple[str, str]]:
+    """Each Connections row's chip: (css modifier, word). Optional channels
+    nobody set up are grey "Not used", never amber."""
+    def g(k):
+        return (dbm.get_setting(con, k) or "").strip()
+    used, not_used, half = ("on", "Set up"), ("off", "Not used"), ("warn", "Needs setup")
+    if slack_verify.state == readiness.BLOCKED:
+        slack = ("blocked", "Needs fixing")
+    elif g("slack_bot_token") or g("slack_webhook_url"):
+        slack = ("on", "Connected")
+    else:
+        slack = half
+    tw = [g("twilio_account_sid"), g("twilio_auth_token"), g("twilio_from")]
+    return {
+        "slack": slack,
+        "teams": used if g("teams_webhook_url") else not_used,
+        "twilio": used if all(tw) else (half if any(tw) else not_used),
+        "gchat": used if g("gchat_webhook_url") else not_used,
+        "telegram": used if g("telegram_bot_token") else not_used,
+    }
+
+
+def _nudge_test_text(code: str, me: sqlite3.Row) -> tuple[str, str]:
+    """(ok|err, sentence) for the test-reminder row."""
+    label = channels.LABELS[channels.user_channel(me)]
+    return {
+        "sent": ("ok", f"Sent to you in {label} just now"),
+        "noid": ("err", "Not sent: you have no Slack ID. Add it in People"),
+        "notready": ("err", f"Not sent: your {label} is not set up. Check People"),
+        "failed": ("err", f"Not sent: {label} did not take it. See Status"),
+    }.get(code, ("", ""))
+
+
+def _settings_ctx(request: Request, con: sqlite3.Connection, user,
+                  saved: str = "") -> dict:
+    now = datetime.now(timezone.utc)
     goal_metrics = con.execute(
         """SELECT m.id, m.name, s.name AS section FROM metrics m
            JOIN sections s ON s.id = m.section_id
            WHERE m.archived_at IS NULL AND m.metric_type = 'numeric'
            ORDER BY s.sort_order, m.sort_order""").fetchall()
     names = {gm["id"]: gm["name"] for gm in goal_metrics}
-    # An unknown ?tab= falls back to the first group rather than rendering a
-    # page with no panels on it at all.
-    tab = tab if tab in ("display", "notify", "advanced") else "display"
-    return render(request, "admin_settings.html", user=user, active="settings",
-                  tab=tab,
-                  display_token=dbm.get_setting(con, "display_token"),
-                  slack_webhook_url=dbm.get_setting(con, "slack_webhook_url") or "",
-                  slack_bot_token=dbm.get_setting(con, "slack_bot_token") or "",
-                  slack_channel_id=dbm.get_setting(con, "slack_channel_id") or "",
-                  alerts_enabled=dbm.get_setting(con, "alerts_enabled", "0") == "1",
-                  screensaver_enabled=dbm.get_setting(con, "screensaver_enabled", "0") == "1",
-                  screensaver_start=dbm.get_setting(con, "screensaver_start", "21:00"),
-                  screensaver_end=dbm.get_setting(con, "screensaver_end", "06:00"),
-                  view_labels=[(v, TV_VIEW_LABELS[v]) for v in TV_VIEWS],
-                  enabled_views=_enabled_views(con),
-                  rotate_seconds=_rotate_seconds(con),
-                  rotate_min=TV_ROTATE_MIN,
-                  demo_enabled=dbm.get_setting(con, "display_demo_data", "0") == "1",
-                  display_months=int(dbm.get_setting(con, "display_months", "2")),
-                  slack_signing_secret=dbm.get_setting(con, "slack_signing_secret") or "",
-                  nudges_enabled=dbm.get_setting(con, "nudges_enabled", "0") == "1",
-                  nudge_preset=dbm.get_setting(con, "nudge_preset", "mon_tue"),
-                  public_base_url=dbm.get_setting(con, "public_base_url") or "",
-                  channel_settings={k: dbm.get_setting(con, k) or ""
-                                    for k in _CHANNEL_SETTING_KEYS},
-                  goal_metrics=goal_metrics,
-                  ceo_slot_defs=ceom.SLOTS,
-                  ceo_slots=ceom.explicit_slots(con),
-                  ceo_breakdowns={k: [(i, names.get(i)) for i in ids]
-                                  for k, ids in ceom.all_breakdown_ids(con).items()},
-                  ceo_breakdown_err=request.query_params.get("bd_err", ""),
-                  ceo_detected={k: names.get(v) for k, v in ceom.resolve_slots(con).items()},
-                  ceo_headcount=ceom.headcount_history(con),
-                  ceo_headcount_err=request.query_params.get("hc_err", ""),
-                  hud_mrr_metric_id=dbm.get_setting(con, "hud_mrr_metric_id") or "",
-                  mrr_goal=dbm.get_setting(con, "mrr_goal") or "",
-                  mrr_milestones=dbm.get_setting(con, "mrr_milestones") or "",
-                  saved=saved,
-                  slack_verify=_slack_verify(con),
-                  base_url=str(request.base_url).rstrip("/"))
+    slack_verify = _slack_verify(con)
+    me = _real_actor(request, user)
+    test_code = request.query_params.get("test", "")
+    alerts_on = dbm.get_setting(con, "alerts_enabled", "0") == "1"
+    nudges_on = dbm.get_setting(con, "nudges_enabled", "0") == "1"
+    public_base_url = dbm.get_setting(con, "public_base_url") or ""
+    return dict(
+        user=user, active="settings", saved=SETTINGS_RENAMED.get(saved, saved),
+        groups=SETTINGS_GROUPS,
+        needs_fixing=readiness.needs_fixing(con, now),
+        display_token=dbm.get_setting(con, "display_token"),
+        slack_webhook_url=dbm.get_setting(con, "slack_webhook_url") or "",
+        slack_bot_token=dbm.get_setting(con, "slack_bot_token") or "",
+        slack_channel_id=dbm.get_setting(con, "slack_channel_id") or "",
+        slack_signing_secret=dbm.get_setting(con, "slack_signing_secret") or "",
+        alerts_enabled=alerts_on,
+        nudges_enabled=nudges_on,
+        nudge_preset=dbm.get_setting(con, "nudge_preset", "mon_tue"),
+        public_base_url=public_base_url,
+        # The same rule the Status page uses: a missing address is only a
+        # breakage once reminders are on.
+        public_url_blocked=nudges_on and not public_base_url.strip(),
+        screensaver_enabled=dbm.get_setting(con, "screensaver_enabled", "0") == "1",
+        screensaver_start=dbm.get_setting(con, "screensaver_start", "21:00"),
+        screensaver_end=dbm.get_setting(con, "screensaver_end", "06:00"),
+        view_labels=[(v, TV_VIEW_LABELS[v]) for v in TV_VIEWS],
+        enabled_views=_enabled_views(con),
+        rotate_seconds=_rotate_seconds(con),
+        rotate_min=TV_ROTATE_MIN,
+        screenshot_on=features.screenshot_mode_on(con, now),
+        oto_on=features.oto_enabled(con),
+        ceo_visibility=features.ceo_visibility(con),
+        display_months=gridm.clamp_display_months(
+            int(dbm.get_setting(con, "display_months", "2") or 2)),
+        channel_settings={k: dbm.get_setting(con, k) or ""
+                          for k in _CHANNEL_SETTING_KEYS},
+        chips=_connection_chips(con, slack_verify),
+        token_count=_live_token_count(con),
+        goal_metrics=goal_metrics,
+        ceo_slot_defs=ceom.SLOTS,
+        ceo_slots=ceom.explicit_slots(con),
+        ceo_breakdowns={k: [(i, names.get(i)) for i in ids]
+                        for k, ids in ceom.all_breakdown_ids(con).items()},
+        ceo_breakdown_err=request.query_params.get("bd_err", ""),
+        ceo_detected={k: names.get(v) for k, v in ceom.resolve_slots(con).items()},
+        ceo_headcount=ceom.headcount_history(con),
+        ceo_headcount_err=request.query_params.get("hc_err", ""),
+        hud_mrr_metric_id=dbm.get_setting(con, "hud_mrr_metric_id") or "",
+        mrr_goal=dbm.get_setting(con, "mrr_goal") or "",
+        mrr_milestones=dbm.get_setting(con, "mrr_milestones") or "",
+        slack_verify=slack_verify,
+        test_result=_nudge_test_text(test_code, me) if test_code in NUDGE_TEST else None,
+        my_people_url=readiness.person_url(me["id"]),
+        base_url=str(request.base_url).rstrip("/"),
+        old_tab_anchor=SETTINGS_OLD_TABS.get(request.query_params.get("tab", ""), ""),
+    )
+
+
+@app.get("/admin/settings", response_class=HTMLResponse)
+def admin_settings(request: Request, saved: str = "",
+                   user=Depends(require_admin),
+                   con: sqlite3.Connection = Depends(db_dep)):
+    # ?tab= is still accepted: the page scrolls to the group the old tab held
+    # (the template does it, and only when the link carries no #anchor).
+    return render(request, "admin_settings.html",
+                  **_settings_ctx(request, con, user, saved=saved))
+
+
+def _settings_rows(request: Request, con: sqlite3.Connection, user,
+                   rows: tuple[str, ...], saved: str, **extra) -> HTMLResponse:
+    """htmx answer for an in-place save: every row the save changed, each
+    swapped by id (hx-swap-oob), so typing elsewhere on the page is never
+    touched."""
+    ctx = _settings_ctx(request, con, user, saved=saved)
+    ctx.update(extra)
+    return render(request, "_settings_rows.html", rows=rows, **ctx)
 
 
 def _slack_verify(con: sqlite3.Connection) -> readiness.Check:
@@ -2417,28 +2565,64 @@ def _slack_verify(con: sqlite3.Connection) -> readiness.Check:
                 if c.key == "slack_token")
 
 
-# Which of the three groups each panel belongs to. One map, so a panel can
-# never be rendered in one tab and redirected to another.
-SETTINGS_TABS = {
-    "tv-display": "display", "tv-views": "display", "screensaver": "display",
-    "goal-band": "display", "ceo-view": "display", "ceo-breakdown": "display",
-    "ceo-headcount": "display", "display-window": "display",
-    "slack": "notify", "nudges": "notify", "channels": "notify",
-    "demo": "advanced",
-}
-
-
 def _settings_saved(section: str) -> RedirectResponse:
-    """Back to the panel you were working in, with a confirmation on it.
+    """Back to the row you were working on, with "Saved" beside it.
 
     A bare redirect to /admin/settings scrolls to the top and looks identical
     whether or not anything was written - which is how a public base URL got
-    filled in, discarded by a sibling toggle's reload, and reported as saved.
-    The tab rides along for the same reason: the anchor cannot land on a panel
-    the active tab is not rendering."""
-    tab = SETTINGS_TABS.get(section, "display")
+    filled in, discarded by a sibling toggle's reload, and reported as saved."""
+    section = section if section in SETTINGS_ANCHORS else "g-tv"
     return RedirectResponse(
-        f"/admin/settings?tab={tab}&saved={section}#{section}", status_code=303)
+        f"/admin/settings?saved={section}#{section}", status_code=303)
+
+
+def _settings_err(param: str, msg: str, anchor: str) -> RedirectResponse:
+    return RedirectResponse(
+        f"/admin/settings?{param}={quote_plus(msg)}#{anchor}", status_code=303)
+
+
+@app.post("/admin/settings/switch/{name}")
+def settings_switch(name: str, request: Request, on: str = Form(""),
+                    row: str = Form(""), next: str = Form(""),
+                    user=Depends(require_admin),
+                    con: sqlite3.Connection = Depends(db_dep)):
+    """One switch, one explicit value (never a flip: a double tap, or two
+    tabs, must not undo itself). htmx gets the changed rows back; a plain
+    form post goes back to the row."""
+    want = on in ("1", "on", "true")
+    if name == "screenshot":
+        now = datetime.now(timezone.utc)
+        if want and not features.screenshot_mode_on(con, now):
+            demo.reset()  # fresh pretend company every time it is switched on
+        features.set_screenshot_mode(con, want, now)
+        # The banner's "Turn off now" sends you back to the page you were on.
+        if next and _is_local_path(next):
+            return RedirectResponse(next, status_code=303)
+        return _settings_saved("screenshot")
+    if name not in SETTINGS_SWITCHES:
+        raise HTTPException(404)
+    home, key = SETTINGS_SWITCHES[name]
+    dbm.set_setting(con, key, "1" if want else "0")
+    shown = row if row in SWITCH_ROWS[name] else home
+    if _is_htmx(request):
+        rows = (shown,) + tuple(r for r in SWITCH_ROWS[name] if r != shown)
+        return _settings_rows(request, con, user, rows, saved=shown)
+    return _settings_saved(shown)
+
+
+@app.post("/admin/settings/ceo-visibility")
+def save_ceo_visibility(request: Request, ceo_visibility: str = Form("admins"),
+                        user=Depends(require_admin),
+                        con: sqlite3.Connection = Depends(db_dep)):
+    """Who sees the CEO metrics page: admins (plus anyone ticked on People)
+    or everyone signed in. features.can_see_ceo reads it."""
+    if ceo_visibility not in ("admins", "everyone"):
+        raise HTTPException(422, "admins or everyone")
+    dbm.set_setting(con, features.CEO_VIS_KEY, ceo_visibility)
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("ceo-visibility",),
+                              saved="ceo-visibility")
+    return _settings_saved("ceo-visibility")
 
 
 @app.post("/admin/settings/goal-band")
@@ -2457,9 +2641,7 @@ def add_ceo_category(slot: str, name: str = Form(""), user=Depends(require_admin
     try:
         ceom.add_category(con, slot, name, datetime.now(timezone.utc))
     except ValueError as e:
-        return RedirectResponse(
-            f"/admin/settings?tab=display&bd_err={quote_plus(str(e))}#ceo-breakdown",
-            status_code=303)
+        return _settings_err("bd_err", str(e), "ceo-breakdown")
     return _settings_saved("ceo-breakdown")
 
 
@@ -2479,9 +2661,7 @@ def add_ceo_headcount(month: str = Form(""), headcount: str = Form(""),
     try:
         ceom.set_headcount(con, month, headcount)
     except ValueError as e:
-        return RedirectResponse(
-            f"/admin/settings?tab=display&hc_err={quote_plus(str(e))}#ceo-headcount",
-            status_code=303)
+        return _settings_err("hc_err", str(e), "ceo-headcount")
     return _settings_saved("ceo-headcount")
 
 
@@ -2510,16 +2690,21 @@ def save_ceo_view(slot_revenue: str = Form(""), slot_expenses: str = Form(""),
 
 
 @app.post("/admin/settings/display-months")
-def save_display_months(display_months: int = Form(...), user=Depends(require_admin),
+def save_display_months(request: Request, display_months: int = Form(...),
+                        user=Depends(require_admin),
                         con: sqlite3.Connection = Depends(db_dep)):
     # The form offers 2-4; one month left the window empty before the month's
     # first Monday.
     dbm.set_setting(con, "display_months", str(gridm.clamp_display_months(display_months)))
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("display-window",),
+                              saved="display-window")
     return _settings_saved("display-window")
 
 
 @app.post("/admin/settings/tv-views")
-def save_tv_views(views: list[str] = Form([]), rotate_seconds: int = Form(TV_ROTATE_DEFAULT),
+def save_tv_views(request: Request, views: list[str] = Form([]),
+                  rotate_seconds: int = Form(TV_ROTATE_DEFAULT),
                   user=Depends(require_admin),
                   con: sqlite3.Connection = Depends(db_dep)):
     """Which views the TV cycles through, and how long each is up.
@@ -2532,6 +2717,8 @@ def save_tv_views(views: list[str] = Form([]), rotate_seconds: int = Form(TV_ROT
     n = max(0, min(3600, rotate_seconds))
     dbm.set_setting(con, "display_rotate_seconds",
                     str(0 if n == 0 else max(TV_ROTATE_MIN, n)))
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("tv-views",), saved="tv-views")
     return _settings_saved("tv-views")
 
 
@@ -2544,18 +2731,21 @@ def rotate_display_token(user=Depends(require_admin),
 
 @app.post("/admin/settings/demo-toggle")
 def demo_toggle(user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
-    turning_on = dbm.get_setting(con, "display_demo_data", "0") != "1"
-    dbm.set_setting(con, "display_demo_data", "1" if turning_on else "0")
+    """The old flip, kept for anything that still posts it. The page uses
+    /admin/settings/switch/screenshot, which takes an explicit value."""
+    now = datetime.now(timezone.utc)
+    turning_on = not features.screenshot_mode_on(con, now)
     if turning_on:
         demo.reset()  # fresh fictional data every time it is switched on
-    return _settings_saved("demo")
+    features.set_screenshot_mode(con, turning_on, now)
+    return _settings_saved("screenshot")
 
 
 @app.post("/admin/settings/alerts-toggle")
 def alerts_toggle(user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
     cur = dbm.get_setting(con, "alerts_enabled", "0")
     dbm.set_setting(con, "alerts_enabled", "0" if cur == "1" else "1")
-    return _settings_saved("slack")
+    return _settings_saved("late-list")
 
 
 @app.post("/admin/settings/screensaver-toggle")
@@ -2567,7 +2757,7 @@ def screensaver_toggle(user=Depends(require_admin),
 
 
 @app.post("/admin/settings/screensaver")
-def save_screensaver(screensaver_start: str = Form("21:00"),
+def save_screensaver(request: Request, screensaver_start: str = Form("21:00"),
                      screensaver_end: str = Form("06:00"),
                      user=Depends(require_admin),
                      con: sqlite3.Connection = Depends(db_dep)):
@@ -2579,6 +2769,8 @@ def save_screensaver(screensaver_start: str = Form("21:00"),
             dbm.set_setting(con, key, val.strip())
         except ValueError:
             dbm.set_setting(con, key, default)
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("screensaver",), saved="screensaver")
     return _settings_saved("screensaver")
 
 
@@ -2607,28 +2799,44 @@ def save_slack(slack_webhook_url: str = Form(""), slack_bot_token: str = Form(""
 
 
 @app.post("/admin/settings/nudges")
-def save_nudges(public_base_url: str = Form(""), nudge_preset: str = Form("mon_tue"),
+def save_nudges(request: Request, public_base_url: Optional[str] = Form(None),
+                nudge_preset: Optional[str] = Form(None),
                 user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
-    dbm.set_setting(con, "public_base_url", public_base_url.strip().rstrip("/"))
+    """The web address and the reminder schedule. They live on different
+    rows now, so each field is saved only when it was sent: posting the
+    schedule must not blank the address."""
+    if public_base_url is not None:
+        dbm.set_setting(con, "public_base_url", public_base_url.strip().rstrip("/"))
     if nudge_preset in ("mon_tue", "mon", "tue"):
         dbm.set_setting(con, "nudge_preset", nudge_preset)
-    return _settings_saved("nudges")
+    if public_base_url is None and _is_htmx(request):
+        return _settings_rows(request, con, user, ("nudges",), saved="nudges")
+    return _settings_saved("public-url" if public_base_url is not None else "nudges")
 
 
 _CHANNEL_SETTING_KEYS = ("teams_webhook_url", "gchat_webhook_url",
                          "twilio_account_sid", "twilio_auth_token",
                          "twilio_from", "telegram_bot_token")
+# Which Connections row each field belongs to, for the anchor a save lands on.
+_CHANNEL_ROW = {"teams_webhook_url": "teams", "gchat_webhook_url": "gchat",
+                "twilio_account_sid": "twilio", "twilio_auth_token": "twilio",
+                "twilio_from": "twilio", "telegram_bot_token": "telegram"}
 
 
-def _save_channel_settings(con: sqlite3.Connection, form: dict[str, str]) -> None:
+def _save_channel_settings(con: sqlite3.Connection, form: dict) -> None:
+    """Saves the fields that were SENT. Each channel is its own form now, and
+    saving Teams must not blank the Telegram token it never showed."""
     for key in _CHANNEL_SETTING_KEYS:
-        dbm.set_setting(con, key, (form.get(key) or "").strip())
+        if form.get(key) is not None:
+            dbm.set_setting(con, key, form[key].strip())
 
 
-def _channel_form(teams_webhook_url: str = Form(""), gchat_webhook_url: str = Form(""),
-                  twilio_account_sid: str = Form(""), twilio_auth_token: str = Form(""),
-                  twilio_from: str = Form(""),
-                  telegram_bot_token: str = Form("")) -> dict[str, str]:
+def _channel_form(teams_webhook_url: Optional[str] = Form(None),
+                  gchat_webhook_url: Optional[str] = Form(None),
+                  twilio_account_sid: Optional[str] = Form(None),
+                  twilio_auth_token: Optional[str] = Form(None),
+                  twilio_from: Optional[str] = Form(None),
+                  telegram_bot_token: Optional[str] = Form(None)) -> dict:
     """Declared fields rather than `await request.form()`: an async endpoint
     runs on the event loop while Depends(db_dep) opened its SQLite connection
     in a worker thread, and sqlite3 refuses to be used across the two. Both
@@ -2641,11 +2849,16 @@ def _channel_form(teams_webhook_url: str = Form(""), gchat_webhook_url: str = Fo
             "telegram_bot_token": telegram_bot_token}
 
 
+def _channel_anchor(form: dict) -> str:
+    rows = {_CHANNEL_ROW[k] for k, v in form.items() if v is not None}
+    return rows.pop() if len(rows) == 1 else "channels"
+
+
 @app.post("/admin/settings/channels")
 def save_channels(form: dict = Depends(_channel_form), user=Depends(require_admin),
                   con: sqlite3.Connection = Depends(db_dep)):
     _save_channel_settings(con, form)
-    return _settings_saved("channels")
+    return _settings_saved(_channel_anchor(form))
 
 
 @app.post("/admin/settings/telegram-register")
@@ -2655,7 +2868,7 @@ def telegram_register(request: Request, form: dict = Depends(_channel_form),
     """Save the channel settings, then point the Telegram bot's webhook at
     this server (with a generated secret token) so typed replies work."""
     _save_channel_settings(con, form)
-    token = (form.get("telegram_bot_token") or "").strip()
+    token = (dbm.get_setting(con, "telegram_bot_token") or "").strip()
     base = (dbm.get_setting(con, "public_base_url")
             or str(request.base_url).rstrip("/"))
     secret = dbm.get_setting(con, "telegram_webhook_secret")
@@ -2673,7 +2886,7 @@ def telegram_register(request: Request, form: dict = Depends(_channel_form),
             log.info("telegram setWebhook: %s %s", r.status_code, r.text[:200])
         except Exception as e:  # network failure must not 500 the settings page
             log.warning("telegram setWebhook failed: %s", e)
-    return _settings_saved("channels")
+    return _settings_saved("telegram")
 
 
 @app.post("/admin/settings/nudges-toggle")
@@ -2683,22 +2896,35 @@ def nudges_toggle(user=Depends(require_admin), con: sqlite3.Connection = Depends
     return _settings_saved("nudges")
 
 
+def _send_test_nudge(request: Request, con: sqlite3.Connection, me) -> str:
+    """Message the admin their own reminder, over their chosen channel,
+    exactly as owners will get it. No alerts_sent rows, so it can be re-sent
+    any number of times. Returns a NUDGE_TEST code: the row says what really
+    happened, never "Saved." when nothing was sent."""
+    if not channels.ready(con, me):
+        if channels.user_channel(me) == "slack" and not (me["slack_member_id"] or "").strip():
+            return "noid"
+        return "notready"
+    base = (dbm.get_setting(con, "public_base_url")
+            or str(request.base_url).rstrip("/"))
+    now = datetime.now(timezone.utc)
+    ok = alerts.compose_and_send_nudge(con, me, base, now)
+    if not ok:
+        ok = alerts.send_direct(con, me, "Test reminder: all your numbers are in. "
+                                         "Nothing is due right now.")
+    return "sent" if ok else "failed"
+
+
 @app.post("/admin/settings/nudge-test")
 def nudge_test(request: Request, user=Depends(require_admin),
                con: sqlite3.Connection = Depends(db_dep)):
-    """Message the current admin their own nudge, over their chosen channel,
-    exactly as DRIs will get it. No alerts_sent rows, so it can be re-sent
-    any number of times."""
-    base = (dbm.get_setting(con, "public_base_url")
-            or str(request.base_url).rstrip("/"))
-    real = _real_actor(request, user)
-    if channels.ready(con, real):
-        now = datetime.now(timezone.utc)
-        if not alerts.compose_and_send_nudge(con, real, base, now):
-            alerts.send_direct(con, real,
-                               "Test nudge: all your numbers are entered - "
-                               "nothing due right now.")
-    return _settings_saved("nudges")
+    me = _real_actor(request, user)
+    code = _send_test_nudge(request, con, me)
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("test-reminder",),
+                              saved="", test_result=_nudge_test_text(code, me))
+    return RedirectResponse(f"/admin/settings?test={code}#test-reminder",
+                            status_code=303)
 
 
 @app.post("/admin/settings/slack-test")

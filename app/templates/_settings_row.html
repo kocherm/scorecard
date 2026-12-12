@@ -1,0 +1,160 @@
+{# One Settings row that htmx re-renders in place after a save. `row` says
+   which; `oob` is set when it travels as an out-of-band swap (every row in an
+   htmx answer does: the form itself swaps nothing). A row's form sends ALL of
+   its own fields, so re-rendering the row never loses what was typed in it,
+   and no other row is touched. #}
+{%- macro saved_mark(id) -%}
+{% if saved == id %}<span class="set-saved" role="status"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>Saved</span>{% endif %}
+{%- endmacro -%}
+{%- macro switch(name, on, label_id, row_id) -%}
+<form class="set-ctl" method="post" action="/admin/settings/switch/{{ name }}"
+      hx-post="/admin/settings/switch/{{ name }}" hx-trigger="change" hx-swap="none">
+  {{ saved_mark(row_id) }}
+  <input type="hidden" name="row" value="{{ row_id }}">
+  <label class="sw"><input type="checkbox" name="on" value="1" role="switch"
+         aria-labelledby="{{ label_id }}" {% if on %}checked{% endif %}><span class="sw-track" aria-hidden="true"></span></label>
+  <span class="sw-word">{{ 'On' if on else 'Off' }}</span>
+  <noscript><button class="btn secondary sm" type="submit">Save</button></noscript>
+</form>
+{%- endmacro -%}
+{%- set oob_attr = ' hx-swap-oob="true"' if oob else '' -%}
+
+{% if row == 'tv-views' %}
+<div class="set-row" id="tv-views" data-find="tv views rotate rotation seconds screens board needs you key clients ceo"{{ oob_attr|safe }}>
+  <div class="set-text">
+    <div class="set-label" id="l-tv-views">What the TV shows</div>
+    <div class="set-hint">Tick the screens you want. The TV moves through them in order.</div>
+  </div>
+  <form class="set-ctl set-wide" method="post" action="/admin/settings/tv-views"
+        hx-post="/admin/settings/tv-views" hx-trigger="change" hx-swap="none">
+    <div class="set-checks" role="group" aria-labelledby="l-tv-views">
+      {% for key, label in view_labels %}
+      <label class="set-check"><input type="checkbox" name="views" value="{{ key }}" {% if key in enabled_views %}checked{% endif %}>{{ label }}</label>
+      {% endfor %}
+    </div>
+    <span class="set-grow"></span>
+    {{ saved_mark('tv-views') }}
+    <label class="set-inline" for="rotate_seconds">Seconds per screen</label>
+    <input class="set-num" type="number" id="rotate_seconds" name="rotate_seconds" min="0" max="3600" value="{{ rotate_seconds }}">
+    <noscript><button class="btn secondary sm" type="submit">Save</button></noscript>
+  </form>
+  <details class="set-more"><summary>How the seconds work</summary>
+    <p class="set-hint">0 holds one screen still. Below {{ rotate_min }} seconds rounds up, because the TV only checks every 10 seconds. A screen with nothing on it is skipped.</p></details>
+</div>
+
+{% elif row == 'screensaver' %}
+<div class="set-row" id="screensaver" data-find="screensaver dark night sleep black off hours"{{ oob_attr|safe }}>
+  <div class="set-text">
+    <div class="set-label" id="l-screensaver">Dark screen at night</div>
+    <div class="set-hint">The TV goes black at night, so the screen can rest.</div>
+  </div>
+  <form class="set-ctl" method="post" action="/admin/settings/screensaver"
+        hx-post="/admin/settings/screensaver" hx-trigger="change" hx-swap="none">
+    <label class="set-inline" for="ss-start">From</label>
+    <input class="set-time" type="time" id="ss-start" name="screensaver_start" value="{{ screensaver_start }}" required>
+    <label class="set-inline" for="ss-end">to</label>
+    <input class="set-time" type="time" id="ss-end" name="screensaver_end" value="{{ screensaver_end }}" required>
+    <noscript><button class="btn secondary sm" type="submit">Save times</button></noscript>
+  </form>
+  {{ switch('screensaver', screensaver_enabled, 'l-screensaver', 'screensaver') }}
+</div>
+
+{% elif row == 'ceo-visibility' %}
+<div class="set-row" id="ceo-visibility" data-find="ceo metrics who can see visibility admins everyone access"{{ oob_attr|safe }}>
+  <div class="set-text">
+    <div class="set-label" id="l-ceo-vis">Who can see it</div>
+    <div class="set-hint">{% if ceo_visibility == 'admins' %}Or tick &ldquo;Can see CEO metrics&rdquo; on a person in <a href="/admin/users">People</a>.{% else %}Everyone who can sign in sees the CEO metrics page.{% endif %}</div>
+  </div>
+  <form class="set-ctl" method="post" action="/admin/settings/ceo-visibility"
+        hx-post="/admin/settings/ceo-visibility" hx-trigger="change" hx-swap="none">
+    {{ saved_mark('ceo-visibility') }}
+    <div class="seg" role="radiogroup" aria-labelledby="l-ceo-vis">
+      <label><input type="radio" name="ceo_visibility" value="admins" {% if ceo_visibility == 'admins' %}checked{% endif %}><span>Admins only</span></label>
+      <label><input type="radio" name="ceo_visibility" value="everyone" {% if ceo_visibility == 'everyone' %}checked{% endif %}><span>Everyone</span></label>
+    </div>
+    <noscript><button class="btn secondary sm" type="submit">Save</button></noscript>
+  </form>
+</div>
+
+{% elif row == 'nudges' %}
+<div class="set-row" id="nudges" data-find="monday reminders nudges owners dm message schedule tuesday"{{ oob_attr|safe }}>
+  <div class="set-text">
+    <div class="set-label" id="l-nudges">Monday reminders to each owner</div>
+    <div class="set-hint">Each person gets one message with the numbers they need to add.</div>
+    {% if nudges_enabled and not alerts_enabled %}
+    <div class="set-warn">Not sending: messages are off. Turn on the Wednesday late list below.</div>
+    {% endif %}
+    <form class="set-sub" method="post" action="/admin/settings/nudges"
+          hx-post="/admin/settings/nudges" hx-trigger="change" hx-swap="none">
+      <label class="set-inline" for="nudge_preset">When</label>
+      <select id="nudge_preset" name="nudge_preset" class="set-select">
+        <option value="mon_tue" {% if nudge_preset == 'mon_tue' %}selected{% endif %}>Monday 4 PM, again Tuesday 9 AM</option>
+        <option value="mon" {% if nudge_preset == 'mon' %}selected{% endif %}>Monday 4 PM only</option>
+        <option value="tue" {% if nudge_preset == 'tue' %}selected{% endif %}>Tuesday 9 AM only</option>
+      </select>
+      <noscript><button class="btn secondary sm" type="submit">Save</button></noscript>
+    </form>
+  </div>
+  {{ switch('nudges', nudges_enabled, 'l-nudges', 'nudges') }}
+</div>
+
+{% elif row == 'late-list' %}
+<div class="set-row" id="late-list" data-find="wednesday late list team channel stale alerts messages slack master switch summary"{{ oob_attr|safe }}>
+  <div class="set-text">
+    <div class="set-label" id="l-late">Wednesday late list in the team channel</div>
+    <div class="set-hint">One message that names who is still late. This switch also sends red-number alerts and the Tuesday summary. When it is off, Scorecard sends nothing at all.</div>
+  </div>
+  {{ switch('alerts', alerts_enabled, 'l-late', 'late-list') }}
+</div>
+
+{% elif row == 'red-alert' %}
+<div class="set-row" id="red-alert" data-find="red number alert escalation owner message"{{ oob_attr|safe }}>
+  <div class="set-text">
+    <div class="set-label" id="l-red-alert">Red-number alert</div>
+    <div class="set-hint">Tells the owner when their number goes red. Same switch as the Wednesday late list.</div>
+  </div>
+  {{ switch('alerts', alerts_enabled, 'l-red-alert', 'red-alert') }}
+</div>
+
+{% elif row == 'test-reminder' %}
+<div class="set-row" id="test-reminder" data-find="test reminder send nudge try"{{ oob_attr|safe }}>
+  <div class="set-text">
+    <div class="set-label">Send me a test reminder</div>
+    <div class="set-hint">You get the same message an owner gets.</div>
+  </div>
+  <form class="set-ctl" method="post" action="/admin/settings/nudge-test"
+        hx-post="/admin/settings/nudge-test" hx-swap="none">
+    {% if test_result %}
+    <span class="set-result {{ test_result[0] }}" role="status">{{ test_result[1] }}{% if test_result[0] == 'err' and 'People' in test_result[1] %} <a href="{{ my_people_url }}">Open People</a>{% endif %}</span>
+    {% endif %}
+    <button class="btn secondary sm" type="submit">Send test</button>
+  </form>
+</div>
+
+{% elif row == 'oto' %}
+<div class="set-row" id="oto" data-find="1-3-1 one three one red problem options pick"{{ oob_attr|safe }}>
+  <div class="set-text">
+    <div class="set-label" id="l-oto">Ask for a 1-3-1 when a number goes red</div>
+    <div class="set-hint">1 problem, 3 options, 1 pick. Off: red just shows who owns it.</div>
+  </div>
+  {{ switch('oto', oto_on, 'l-oto', 'oto') }}
+</div>
+
+{% elif row == 'display-window' %}
+<div class="set-row" id="display-window" data-find="weeks shown board months window columns"{{ oob_attr|safe }}>
+  <div class="set-text">
+    <div class="set-label"><label for="display_months">Weeks shown on the board</label></div>
+    <div class="set-hint">Fewer months makes a bigger, calmer board.</div>
+  </div>
+  <form class="set-ctl" method="post" action="/admin/settings/display-months"
+        hx-post="/admin/settings/display-months" hx-trigger="change" hx-swap="none">
+    {{ saved_mark('display-window') }}
+    <select id="display_months" name="display_months" class="set-select">
+      {% for n in [2, 3, 4] %}
+      <option value="{{ n }}" {% if display_months == n %}selected{% endif %}>{{ n }} months</option>
+      {% endfor %}
+    </select>
+    <noscript><button class="btn secondary sm" type="submit">Save</button></noscript>
+  </form>
+</div>
+{% endif %}
