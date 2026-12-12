@@ -1491,6 +1491,20 @@ th.subtotal.first, td.subtotal.first { border-left: 1px solid var(--pearl); }
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   padding-top: 16px; margin-top: 4px; border-top: 1px solid var(--cloud);
 }
+.tg-qpick .set-inline { font-size: 13px; color: var(--ink-light); }
+.tg-missing {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 16px; padding: 10px 14px; margin-bottom: 14px;
+  background: var(--amber-subtle); color: var(--amber-deep);
+  border-radius: var(--radius-md); font-size: 13px;
+}
+.tg-missing b { font-weight: 600; }
+/* A row that needs a fix says so on the row, and keeps what was typed. */
+.tg tr.tg-err td { background: var(--red-subtle); }
+.tg tr.tg-err td input { border-color: var(--red); }
+.tg-msg { display: block; margin-top: 3px; font-size: 12px; font-weight: 600; color: var(--red-deep); }
+.tg-errsum { font-size: 13px; font-weight: 600; color: var(--red-deep); }
+.tg-hint { margin: 10px 0 0; }
 
 /* ---------- Settings: one page of groups (no tabs) ----------
    Search, a "Needs fixing" strip, a sticky index, then one card per group
@@ -2203,6 +2217,13 @@ dialog.ceo-dlg { width: 520px; }
 
 /* === UX rework: E admin & settings phone === */
 @media (max-width: 760px) {
+  /* Targets: no sideways scroll. The evidence columns go; the two boxes stay. */
+  .tg .tg-ev { display: none; }
+  .tg-wrap { overflow-x: visible; }
+  .tg td, .tg th { padding: 7px 4px; }
+  .tg th { white-space: normal; }
+  .tg td input { width: 76px; height: 40px; }
+  .tg-qpick { flex-wrap: wrap; }
   /* Settings: the index becomes a row of chips above the groups. */
   .set-layout { display: block; }
   .set-idx { position: static; max-width: none; flex-direction: row; flex-wrap: wrap;

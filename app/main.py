@@ -1795,22 +1795,35 @@ def unarchive_metric(metric_id: int, user=Depends(require_admin),
 
 
 # ---------------- targets
+def _targets_page(request: Request, con: sqlite3.Connection, user, year: int,
+                  quarter: int, saved: int = 0, typed: Optional[dict] = None,
+                  errors: Optional[dict] = None) -> HTMLResponse:
+    now = datetime.now(timezone.utc)
+    rows = gridm.build_target_rows(con, year, quarter, now)
+    py, pq = (year - 1, 4) if quarter == 1 else (year, quarter - 1)
+    # Last quarter's GOALS, raw, for "Fill blanks from last quarter" and for
+    # +10% on a blank row. Plain numbers: they go into data- attributes.
+    prev = {r["metric_id"]: (r["baseline_value"], r["stretch_value"])
+            for r in con.execute(
+                "SELECT metric_id, baseline_value, stretch_value FROM targets "
+                "WHERE year = ? AND quarter = ?", (py, pq))}
+    missing = sum(1 for r in rows if r.baseline is None)
+    errors = errors or {}
+    return render(request, "admin_targets.html", user=user, active="targets",
+                  rows=rows, year=year, quarter=quarter, prev=prev,
+                  typed=typed or {}, errors=errors,
+                  missing=missing if missing else None,
+                  flash=(f"Saved {saved} goal{'' if saved == 1 else 's'}."
+                         if saved else None))
+
+
 @app.get("/admin/targets", response_class=HTMLResponse)
 def admin_targets(request: Request, year: Optional[int] = None, quarter: Optional[int] = None,
                   saved: int = 0,
                   user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
     """Targets, with last quarter's evidence on the same row as the input."""
-    now = datetime.now(timezone.utc)
-    y, q = wk.quarter_of(wk.current_week(now))
-    year = year or y
-    quarter = quarter or q
-    rows = gridm.build_target_rows(con, year, quarter, now)
-    missing = sum(1 for r in rows if r.baseline is None)
-    return render(request, "admin_targets.html", user=user, active="targets",
-                  rows=rows, year=year, quarter=quarter,
-                  missing=missing if missing else None,
-                  flash=(f"Saved {saved} target{'' if saved == 1 else 's'}."
-                         if saved else None))
+    y, q = wk.quarter_of(wk.current_week(datetime.now(timezone.utc)))
+    return _targets_page(request, con, user, year or y, quarter or q, saved=saved)
 
 
 @app.post("/admin/targets")
@@ -1819,29 +1832,39 @@ def save_targets(request: Request, year: int = Form(...), quarter: int = Form(..
                  user=Depends(require_admin),
                  con: sqlite3.Connection = Depends(db_dep)):
     """One save for the page. Targets are set in a single sitting, and a Save
-    per row made it impossible to tell whether you had finished."""
+    per row made it impossible to tell whether you had finished.
+
+    "$1,500" and "12%" are numbers (admin_ops.parse_number). A half pair or a
+    word re-renders the page - status 200, everything typed still in its box,
+    the message by the row - and writes NOTHING: a page that saved the good
+    rows and dropped the rest is a page you cannot trust to be finished. This
+    used to be a raw JSON 422 that threw the whole sitting away."""
     live = {m["id"] for m in con.execute(
         "SELECT id FROM metrics WHERE archived_at IS NULL AND metric_type = 'numeric'")}
-    saved = 0
+    typed: dict[int, tuple[str, str]] = {}
+    pairs: dict[int, tuple[float, float]] = {}
+    errors: dict[int, str] = {}
     for key, value in form.items():
         if not key.startswith("b:"):
             continue
-        mid = int(key[2:])
+        try:
+            mid = int(key[2:])
+        except ValueError:
+            raise HTTPException(422, "Bad field")
         if mid not in live:
             raise HTTPException(403, "Not a live numeric metric")
-        b, st = value.strip(), form.get(f"s:{mid}", "").strip()
-        if b == "" or st == "":
-            # A target is a PAIR - baseline scores weeks 1-6 and stretch the
-            # rest, so half of one would silently score half the quarter
-            # against nothing. Blank both to leave a metric unset.
-            if b == "" and st == "":
-                continue
-            raise HTTPException(422, "Set both a baseline and a stretch, or neither")
-        try:
-            bv, sv = float(b), float(st)
-        except ValueError:
-            raise HTTPException(422, f"Targets must be numbers: {b!r}, {st!r}")
-        saved += admin_ops.save_target(con, mid, year, quarter, bv, sv)
+        b, st = value, form.get(f"s:{mid}", "")
+        typed[mid] = (b, st)
+        pair, err = admin_ops.parse_target_pair(b, st)
+        if err:
+            errors[mid] = err
+        elif pair:
+            pairs[mid] = pair
+    if errors:
+        return _targets_page(request, con, user, year, quarter,
+                             typed=typed, errors=errors)
+    saved = sum(admin_ops.save_target(con, mid, year, quarter, bv, sv)
+                for mid, (bv, sv) in pairs.items())
     con.commit()
     return RedirectResponse(
         f"/admin/targets?year={year}&quarter={quarter}&saved={saved}", status_code=303)

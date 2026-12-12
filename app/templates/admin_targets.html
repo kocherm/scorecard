@@ -4,29 +4,34 @@
 <div class="page-head">
   <div class="eyebrow">Admin</div>
   <h1>Targets &middot; Q{{ quarter }} {{ year }}</h1>
-  <p class="page-sub">Baseline scores quarter-weeks 1&ndash;6, stretch from week 7 to the
-    quarter end. Changing a target rescores the whole quarter.</p>
+  <p class="page-sub">Each number gets two goals. The first goal counts for weeks 1&ndash;6.
+    The higher goal counts from week 7 on.</p>
 </div>
 
 <div class="panel tg-panel">
   <div class="tg-head">
     <form method="get" class="tg-qpick">
-      <select name="quarter" aria-label="Quarter">
+      <label for="tg-q" class="set-inline">Quarter</label>
+      <select name="quarter" id="tg-q">
         {% for q in [1,2,3,4] %}<option value="{{ q }}" {% if q == quarter %}selected{% endif %}>Q{{ q }}</option>{% endfor %}
       </select>
-      <input type="number" name="year" value="{{ year }}" aria-label="Year">
+      <label for="tg-y" class="set-inline">Year</label>
+      <input type="number" name="year" id="tg-y" value="{{ year }}">
       <button class="btn secondary sm">View</button>
     </form>
   </div>
 
   {% if missing %}
-  <div class="flash warn">{{ missing }} metric{{ '' if missing == 1 else 's' }} have no
-    target for Q{{ quarter }} {{ year }}. They show values without colour until set.</div>
+  <div class="tg-missing">
+    <div><b>{{ missing }} number{{ '' if missing == 1 else 's' }} {{ 'has' if missing == 1 else 'have' }} no goal yet for Q{{ quarter }} {{ year }}.</b>
+      They show with no colour until you set one.</div>
+    {% if prev %}<button type="button" class="btn secondary sm" id="tg-fill-blanks">Fill blanks from last quarter</button>{% endif %}
+  </div>
   {% endif %}
 
   {% if not rows %}
-  <p class="note">No live numeric metrics. Add one under
-    <a href="/admin/metrics">Sections &amp; metrics</a>.</p>
+  <p class="note">No numbers to set goals for yet. Add one under
+    <a href="/admin/metrics">Metrics</a>.</p>
   {% else %}
   <form method="post" action="/admin/targets" id="tg-form">
   <input type="hidden" name="year" value="{{ year }}">
@@ -35,55 +40,67 @@
     <table class="tg">
       <thead>
         <tr>
-          <th>Metric</th>
-          <th class="r ev">{{ rows[0].prev_label }} target</th>
-          <th class="r ev">{{ rows[0].prev_label }} actual</th>
-          <th class="r ev">Hit rate</th>
-          <th class="r">Baseline<span>weeks 1&ndash;6</span></th>
-          <th class="r">Stretch<span>week 7+</span></th>
-          <th></th>
+          <th>Number</th>
+          <th class="r ev tg-ev">Last quarter goal<span>{{ rows[0].prev_label }}</span></th>
+          <th class="r ev tg-ev">Last quarter average<span>{{ rows[0].prev_label }}</span></th>
+          <th class="r ev tg-ev">Hit rate</th>
+          <th class="r">Goal, weeks 1&ndash;6</th>
+          <th class="r">Higher goal, week 7 on</th>
+          <th class="tg-ev">Quick fill</th>
         </tr>
       </thead>
       <tbody>
         {% for r in rows %}
-        <tr>
+        {% set mid = r.metric['id'] %}
+        {% set p = prev.get(mid) %}
+        {% set t = typed.get(mid) %}
+        {% set err = errors.get(mid) %}
+        <tr class="{{ 'tg-err' if err }}" id="tg-{{ mid }}"
+            data-unit="{{ r.metric['unit'] or '' }}"
+            {% if p %}data-prev-b="{{ '%g'|format(p[0]) }}" data-prev-s="{{ '%g'|format(p[1]) }}"{% endif %}>
           <td class="tg-metric">
-            <a href="/m/{{ r.metric['id'] }}">{{ r.metric['name'] }}</a>
+            <a href="/m/{{ mid }}">{{ r.metric['name'] }}</a>
             <span class="tg-sub">{{ r.metric['section_name'] }}
               {%- if r.metric['dri_name'] %} &middot; {{ r.metric['dri_name'] }}{% endif %}</span>
+            {% if err %}<span class="tg-msg" role="alert">{{ err }}</span>{% endif %}
           </td>
           {# The evidence, on the same row as the box you are typing into. #}
-          <td class="r ev dim">{{ r.prev_baseline_display }}</td>
-          <td class="r ev">{{ r.prev_actual_display }}
+          <td class="r ev dim tg-ev">{{ r.prev_baseline_display }}</td>
+          <td class="r ev tg-ev">{{ r.prev_actual_display }}
             {%- if r.prev_delta_pct is not none %}
             <span class="{{ 'up' if r.prev_delta_pct >= 0 else 'down' }}">
               {{- '+' if r.prev_delta_pct > 0 }}{{ r.prev_delta_pct }}%</span>{% endif %}</td>
-          <td class="r ev dim">
+          <td class="r ev dim tg-ev">
             {%- if r.scored_weeks %}{{ r.hit_weeks }} / {{ r.scored_weeks }} wks
             {%- else %}&ndash;{% endif %}</td>
           <td class="r">
             <input type="text" inputmode="decimal" autocomplete="off"
-                   name="b:{{ r.metric['id'] }}" data-tg-baseline
-                   value="{{ '%g'|format(r.baseline) if r.baseline is not none else '' }}"
-                   aria-label="{{ r.metric['name'] }} baseline"></td>
+                   name="b:{{ mid }}" data-tg-baseline
+                   value="{{ t[0] if t else ('%g'|format(r.baseline) if r.baseline is not none else '') }}"
+                   aria-label="{{ r.metric['name'] }}: goal, weeks 1 to 6"
+                   {% if err %}aria-invalid="true"{% endif %}></td>
           <td class="r">
             <input type="text" inputmode="decimal" autocomplete="off"
-                   name="s:{{ r.metric['id'] }}" data-tg-stretch
-                   value="{{ '%g'|format(r.stretch) if r.stretch is not none else '' }}"
-                   aria-label="{{ r.metric['name'] }} stretch"></td>
-          <td class="tg-quick">
-            {# Most targets are a nudge on the previous one; make that one click. #}
+                   name="s:{{ mid }}" data-tg-stretch
+                   value="{{ t[1] if t else ('%g'|format(r.stretch) if r.stretch is not none else '') }}"
+                   aria-label="{{ r.metric['name'] }}: higher goal, week 7 on"
+                   {% if err %}aria-invalid="true"{% endif %}></td>
+          <td class="tg-quick tg-ev">
+            {# Most goals are a nudge on the previous one; make that one tap.
+               Nothing is saved until Save goals. #}
             {% if r.prev_actual is not none %}
             <button type="button" class="tg-q" data-tg-fill="{{ '%g'|format(r.prev_actual) }}"
-                    title="Use last quarter's actual as the baseline">Match</button>
+                    title="Use last quarter's average as the goal">Match</button>
+            {% endif %}
+            {% if r.prev_actual is not none or p or r.baseline is not none %}
             {# "Better by 10%": up for higher-is-better, DOWN for a budget -
-               raising an expenses or CAC target would loosen it. #}
+               raising an expenses or CAC goal would loosen it. #}
             {% if r.metric['direction'] == 'down' %}
             <button type="button" class="tg-q" data-tg-bump="0.9"
-                    title="Lower the budget 10% (lower is better)">&minus;10%</button>
+                    title="10% lower (lower is better)">&minus;10%</button>
             {% else %}
             <button type="button" class="tg-q" data-tg-bump="1.1"
-                    title="Raise the baseline 10%">+10%</button>
+                    title="10% higher">+10%</button>
             {% endif %}
             {% endif %}
           </td>
@@ -92,10 +109,14 @@
       </tbody>
     </table>
   </div>
+  <p class="note tg-hint">You can type $58,000 or 58000. Both work.</p>
   <div class="tg-actions">
-    <button class="btn" type="submit">Save targets</button>
-    <span class="note">Only changed rows are written. Leave both boxes blank to
-      leave a metric unscored.</span>
+    <button class="btn" type="submit">Save goals</button>
+    {% if errors %}
+    <span class="tg-errsum" role="alert">{{ errors|length }} row{{ 's' if errors|length != 1 }} need{{ 's' if errors|length == 1 }} a fix. Nothing you typed was lost.</span>
+    {% else %}
+    <span class="note">Only rows you changed are saved. Leave both boxes blank to leave a number with no goal.</span>
+    {% endif %}
   </div>
   </form>
   {% endif %}
@@ -103,26 +124,57 @@
 
 <script>
 (function () {
-  /* Quick actions fill the boxes; nothing is written until Save. Stretch
-     follows baseline by the same ratio the row already had, so a deliberate
-     gap between the two is not silently flattened. */
+  /* Quick fills put numbers in the boxes; nothing is written until Save.
+     Stretch follows baseline by the ratio the row already had (or last
+     quarter's), so a deliberate gap between the two is not flattened. */
   var form = document.getElementById("tg-form");
   if (!form) return;
+  function num(s) { return parseFloat(String(s).replace(/[$,%\s]/g, "")); }
+  function round(row, v) {
+    /* A count is a whole number: "Match" used to fill 49.33 calls. */
+    var unit = row.dataset.unit;
+    return unit ? Math.round(v * 100) / 100 : Math.round(v);
+  }
+  function ratio(row, base, str) {
+    var b = num(base.value), s = num(str.value);
+    if (b > 0 && s > 0) return s / b;
+    var pb = num(row.dataset.prevB), ps = num(row.dataset.prevS);
+    if (pb > 0 && ps > 0) return ps / pb;
+    return 1.25;
+  }
   form.addEventListener("click", function (e) {
     var b = e.target.closest(".tg-q");
     if (!b) return;
     var row = b.closest("tr");
     var base = row.querySelector("[data-tg-baseline]");
     var str = row.querySelector("[data-tg-stretch]");
-    var old = parseFloat(base.value);
-    var ratio = (old > 0 && parseFloat(str.value) > 0) ? parseFloat(str.value) / old : 1.25;
-    var next = b.dataset.tgFill !== undefined
-      ? parseFloat(b.dataset.tgFill)
-      : (old > 0 ? old * parseFloat(b.dataset.tgBump) : NaN);
+    var r = ratio(row, base, str);
+    var next;
+    if (b.dataset.tgFill !== undefined) {
+      next = parseFloat(b.dataset.tgFill);
+    } else {
+      /* +10% works from what is in the box, or on a blank row from last
+         quarter's goal. */
+      var from = num(base.value);
+      if (!(from > 0)) from = num(row.dataset.prevB);
+      next = from > 0 ? from * parseFloat(b.dataset.tgBump) : NaN;
+    }
     if (!isFinite(next)) return;
-    base.value = String(Math.round(next * 100) / 100);
-    str.value = String(Math.round(next * ratio * 100) / 100);
+    base.value = String(round(row, next));
+    str.value = String(round(row, next * r));
     base.focus();
+  });
+  var fill = document.getElementById("tg-fill-blanks");
+  if (fill) fill.addEventListener("click", function () {
+    form.querySelectorAll("tbody tr[data-prev-b]").forEach(function (row) {
+      var base = row.querySelector("[data-tg-baseline]");
+      var str = row.querySelector("[data-tg-stretch]");
+      if (base.value.trim() || str.value.trim()) return;
+      base.value = row.dataset.prevB;
+      str.value = row.dataset.prevS;
+    });
+    fill.textContent = "Filled. Check them, then Save goals.";
+    fill.disabled = true;
   });
 })();
 </script>
