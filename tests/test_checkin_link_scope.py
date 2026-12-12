@@ -83,7 +83,7 @@ def test_admin_link_session_is_bounced_from_admin_and_credentials(env):
     assert bounced(c.get("/admin/users", **nr))
     assert bounced(c.post("/account/passkeys/begin", **nr))
     assert bounced(c.post("/account/passkeys/finish", json={}, **nr))
-    assert bounced(c.get("/account", **nr))
+    assert c.get("/account", **nr).status_code == 200     # readable: the pause lives there
     assert bounced(c.post("/account/password",
                           data={"current": PW, "new": "z" * 20}, **nr))
     assert bounced(c.post("/admin/users/2/impersonate", **nr))
@@ -93,9 +93,10 @@ def test_admin_link_session_is_bounced_from_admin_and_credentials(env):
             "SELECT password_hash FROM users WHERE id=1").fetchone()["password_hash"])
         assert con.execute("SELECT COUNT(*) FROM sessions "
                            "WHERE impersonate_user_id IS NOT NULL").fetchone()[0] == 0
-    # The login page says why.
-    assert "Sign in with your password to do that" in c.get(
-        "/login", params={"why": "full", "next": "/admin/settings"}).text
+    # The login page says why, from a fixed code.
+    page = c.get("/login", params={"why": "full", "next": "/admin/settings"}).text
+    assert "Your Slack link only opens your own numbers." in page
+    assert 'name="next" value="/admin/settings"' in page
 
 
 def test_htmx_refusal_navigates_instead_of_swapping_the_login_form(env):
@@ -106,11 +107,60 @@ def test_htmx_refusal_navigates_instead_of_swapping_the_login_form(env):
     assert r.headers["HX-Redirect"].startswith("/login?")
 
 
-def test_board_edits_are_outside_the_link_scope(env):
+def test_the_board_pencil_works_for_your_own_metric_only(env):
     c = via_link(env, uid=2)  # an editor, not just admins
-    assert bounced(c.get("/quick/2", follow_redirects=False))
-    assert bounced(c.post(f"/cell/2/{due_week()}", data={"value": "3"},
-                          follow_redirects=False))
+    nr = {"follow_redirects": False}
+    w = due_week()
+    assert c.get("/quick/2", **nr).status_code == 200            # own
+    assert c.post(f"/quick/2/{w}", data={"value": "5"}, **nr).status_code == 200
+    assert bounced(c.get("/quick/1", **nr))                       # someone else's
+    assert bounced(c.post(f"/quick/1/{w}", data={"value": "5"}, **nr))
+    assert bounced(c.post(f"/checkin/1/{w}", data={"value": "5"}, **nr))
+    assert bounced(c.post(f"/cell/2/{w}", data={"value": "3"}, **nr))  # cells: never
+    with dbm.get_db() as con:
+        vals = {r["metric_id"]: r["value_numeric"]
+                for r in con.execute("SELECT * FROM entries")}
+    assert vals == {2: 5.0}
+
+
+def test_a_full_session_keeps_the_pencil_on_every_row(env):
+    c = TestClient(env)
+    c.post("/login", data={"email": "ed@x.co", "password": PW})
+    assert c.get("/quick/1", follow_redirects=False).status_code == 200
+
+
+def test_link_scope_allowlist_is_default_deny():
+    from types import SimpleNamespace as NS
+
+    def req(method, path):
+        return NS(method=method, url=NS(path=path))
+    allowed = [("GET", "/"), ("GET", "/ceo"), ("GET", "/m/3"), ("GET", "/account"),
+               ("POST", "/account/reminders"), ("GET", "/quick/3"),
+               ("POST", "/quick/3/2026-11-30"), ("POST", "/checkin/3/2026-11-30"),
+               ("GET", "/131/3/2026-11-30"), ("POST", "/131/3/2026-11-30")]
+    refused = [("POST", "/account/password"), ("POST", "/account/passkeys/begin"),
+               ("GET", "/quick/3/x"), ("POST", "/quick/3"), ("POST", "/cell/3/2026-11-30"),
+               ("GET", "/admin/settings"), ("GET", "/export.csv"),
+               ("POST", "/m/3"), ("GET", "/quickly/3")]
+    for m, p in allowed:
+        assert auth.link_scope_allows(req(m, p)), (m, p)
+    for m, p in refused:
+        assert not auth.link_scope_allows(req(m, p)), (m, p)
+
+
+def test_a_link_session_can_pause_its_own_reminders_only(env):
+    c = via_link(env, uid=2)
+    page = c.get("/account").text
+    assert "My reminders" in page and "This week" in page
+    assert "Sign in to change" in page
+    assert 'action="/account/password"' not in page and "passkey-add" not in page
+    r = c.post("/account/reminders", data={"pause": "week"}, follow_redirects=False)
+    assert r.status_code == 303
+    with dbm.get_db() as con:
+        rows = {r["id"]: r["reminders_paused_until"]
+                for r in con.execute("SELECT id, reminders_paused_until FROM users")}
+    assert rows[2] and rows[1] is None
+    assert "Paused until" in c.get("/account").text
 
 
 def test_one_three_one_only_for_a_metric_you_own(env):
@@ -150,7 +200,7 @@ def test_activity_does_not_extend_it_and_expiry_ends_it(env):
         assert con.execute("SELECT expires_at FROM sessions").fetchone()[0] == before
         con.execute("UPDATE sessions SET expires_at = ?",
                     ((datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),))
-    assert str(c.get("/checkin").url).endswith("/login")
+    assert c.get("/checkin").url.path == "/login"
 
 
 def test_password_login_replaces_the_limited_session(env):

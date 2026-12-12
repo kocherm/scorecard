@@ -140,6 +140,21 @@ def test_register_then_sign_in_with_the_passkey(env):
     assert fresh.get("/account").status_code == 200
 
 
+def test_passkey_sign_in_lands_where_you_were_going(env):
+    auth = Authenticator()
+    register(signed_in(env), auth)
+    fresh = TestClient(env)
+    opts = fresh.post("/login/passkey/begin").json()
+    r = fresh.post("/login/passkey/finish?next=/m/4",
+                   json=auth.get(opts["challenge"], handle_of(2)))
+    assert r.json() == {"ok": True, "next": "/m/4"}
+    # An off-site target is ignored, never followed.
+    opts = fresh.post("/login/passkey/begin").json()
+    r = fresh.post("/login/passkey/finish?next=//evil.example/x",
+                   json=auth.get(opts["challenge"], handle_of(2)))
+    assert r.json()["next"] == "/"
+
+
 def test_registration_options_are_usernameless_and_bound_to_this_host(env):
     opts = signed_in(env).post("/account/passkeys/begin").json()
     assert opts["rp"]["id"] == RP_ID
@@ -175,7 +190,7 @@ def test_a_challenge_cannot_be_replayed(env):
 
     replay = TestClient(env)
     assert replay.post("/login/passkey/finish", json=assertion).status_code == 400
-    assert str(replay.get("/account").url).endswith("/login")
+    assert replay.get("/account").url.path == "/login"
 
 
 def test_a_forged_signature_is_refused(env):
@@ -239,7 +254,7 @@ def test_a_synced_passkey_reporting_zero_is_still_accepted(env):
 
 def test_registration_requires_a_session(env):
     r = TestClient(env).post("/account/passkeys/begin")
-    assert str(r.url).endswith("/login")
+    assert r.url.path == "/login"
     with dbm.get_db() as con:
         assert con.execute("SELECT COUNT(*) c FROM webauthn_challenges"
                            ).fetchone()["c"] == 0

@@ -12,7 +12,7 @@ import sqlite3
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time as dt_time, timedelta, timezone
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import quote_plus, urlencode, urlsplit
 from functools import partial, wraps
 from pathlib import Path
 from typing import Optional
@@ -50,7 +50,9 @@ from .auth import (RESET_LINK_HOURS, ROTATE_GRACE_DAYS, ROTATE_GRACE_MAX,
                    require_admin, require_editor, require_self, require_viewer,
                    session_hash, user_from_request, verify_password)
 from .db import db_dep
-from .auth import CHECKIN_SCOPE, full_login_required, is_limited, session_ttl
+from .auth import (CHECKIN_SCOPE, full_login_required, had_session, is_limited,
+                   session_ttl)
+from . import features
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("scorecard")
@@ -304,8 +306,27 @@ def favicon() -> FileResponse:
     return FileResponse(BASE / "static" / "favicon.ico")
 
 
+# One-shot messages that survive a redirect ("Password saved." on the page a
+# password change lands on). The cookie carries a fixed CODE, never text, so
+# nothing outside this map can ever be printed; base.html shows `flash`.
+FLASH_COOKIE = "scorecard_flash"
+FLASH_CODES = {"pw": "Password saved."}
+
+
+def _flash_after_redirect(resp: Response, request: Request, code: str) -> Response:
+    resp.set_cookie(FLASH_COOKIE, code, max_age=60, httponly=True, samesite="lax",
+                    secure=request.url.scheme == "https")
+    return resp
+
+
 def render(request: Request, name: str, **ctx) -> HTMLResponse:
-    return templates.TemplateResponse(request, name, ctx)
+    code = request.cookies.get(FLASH_COOKIE)
+    if code and not ctx.get("flash") and code in FLASH_CODES:
+        ctx["flash"], ctx["flash_kind"] = FLASH_CODES[code], "ok"
+    resp = templates.TemplateResponse(request, name, ctx)
+    if code:
+        resp.delete_cookie(FLASH_COOKIE)
+    return resp
 
 
 # ---------------------------------------------------------------- demo mode
@@ -377,17 +398,77 @@ def healthz():
 
 
 # ---------------------------------------------------------------- auth pages
+# Login banners, keyed by a FIXED code in ?why= - the text is never read
+# from the URL, or /login would print whatever a link told it to.
+LOGIN_WHY = {
+    "expired": "That link is too old. Use the link in this week's Slack "
+               "message, or sign in below.",
+    "full": "Your Slack link only opens your own numbers. Sign in to do more.",
+}
+_NEXT_METRIC = re.compile(r"^/(?:m|131)/(\d+)(?:[/?.]|$)")
+
+
+def _safe_next(target: str) -> str:
+    """next= as a redirect target, or '' - local paths only, and never back to
+    the sign-in pages themselves."""
+    if not target or not _is_local_path(target):
+        return ""
+    if target.split("?")[0] in ("/login", "/logout"):
+        return ""
+    return target
+
+
+def _next_heading(request: Request, con: sqlite3.Connection, nxt: str) -> Optional[str]:
+    """'Sign in to see Calls' when next= is a metric (or its 1-3-1) and this
+    browser held a session - see auth.had_session for why a stranger only ever
+    gets 'Sign in to keep going.'"""
+    m = _NEXT_METRIC.match(nxt or "")
+    if not m:
+        return None
+    if had_session(request, con):
+        row = con.execute("SELECT name FROM metrics WHERE id = ?",
+                          (int(m.group(1)),)).fetchone()
+        if row is not None:
+            return f"Sign in to see {row['name']}"
+    return "Sign in to keep going."
+
+
 def _login_render(request: Request, con: sqlite3.Connection,
-                  error: Optional[str]) -> HTMLResponse:
+                  error: Optional[str], nxt: Optional[str] = None) -> HTMLResponse:
     # The passkey button is hidden until at least one exists anywhere: on a
     # fresh instance it could only ever pop an empty authenticator prompt.
+    nxt = _safe_next(request.query_params.get("next", "") if nxt is None else nxt)
     return render(request, "login.html", error=error,
-                  passkeys_on=passkeys.any_registered(con))
+                  passkeys_on=passkeys.any_registered(con), next=nxt,
+                  why=LOGIN_WHY.get(request.query_params.get("why", "")),
+                  heading=_next_heading(request, con, nxt))
 
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request, con: sqlite3.Connection = Depends(db_dep)):
     return _login_render(request, con, None)
+
+
+def _after_login(con: sqlite3.Connection, row: sqlite3.Row, nxt: str) -> str:
+    """Where a fresh full session lands. A forced password change wins over
+    everything; then the page the person was trying to reach; then My numbers
+    if any of theirs are missing; else the board."""
+    if row["must_change_password"]:
+        return "/account"
+    nxt = _safe_next(nxt)
+    if nxt:
+        return nxt
+    return "/checkin" if _numbers_missing(con, row) else "/"
+
+
+def _numbers_missing(con: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """DRIs with numbers still missing for the due week. Suppressed in demo
+    mode: /checkin would show demo data, and steering someone there to "fix"
+    real numbers would be a lie."""
+    return (row["role"] != "viewer"
+            and dbm.get_setting(con, "display_demo_data", "0") != "1"
+            and bool(entry_ops.missing_due_metrics(con, row["id"],
+                                                   datetime.now(timezone.utc))))
 
 
 # Simple in-memory login throttle: 5 failures per identity per 15 minutes.
@@ -433,11 +514,11 @@ def _clear_throttle(email: str) -> None:
 
 @app.post("/login")
 def login(request: Request, email: str = Form(...), password: str = Form(...),
-          con: sqlite3.Connection = Depends(db_dep)):
+          next: str = Form(""), con: sqlite3.Connection = Depends(db_dep)):
     key = f"{(request.client.host if request.client else '?')}:{email.strip().lower()}"
     if _throttled(key):
         return _login_render(request, con,
-                             "Too many attempts. Wait 15 minutes and try again.")
+                             "Too many attempts. Wait 15 minutes and try again.", next)
     row = con.execute("SELECT * FROM users WHERE email = ? AND is_active = 1",
                       (email.strip(),)).fetchone()
     # No such account still pays for one argon2 verify, so the response time
@@ -446,19 +527,10 @@ def login(request: Request, email: str = Form(...), password: str = Form(...),
                          else _DUMMY_PASSWORD_HASH)
     if row is None or not ok:
         _record_failure(key)
-        return _login_render(request, con, "Wrong email or password.")
+        return _login_render(request, con, "Wrong email or password.", next)
     _login_failures.pop(key, None)
     token = create_session(con, row["id"])
-    dest = "/account" if row["must_change_password"] else "/"
-    # DRIs with numbers still missing land straight on the check-in page.
-    # Suppressed in demo mode: /checkin would show demo data, and steering
-    # someone there to "fix" real numbers would be a lie.
-    if (dest == "/" and row["role"] != "viewer"
-            and dbm.get_setting(con, "display_demo_data", "0") != "1"
-            and entry_ops.missing_due_metrics(con, row["id"],
-                                              datetime.now(timezone.utc))):
-        dest = "/checkin"
-    resp = RedirectResponse(dest, status_code=303)
+    resp = RedirectResponse(_after_login(con, row, next), status_code=303)
     resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
                     max_age=30 * 86400, secure=request.url.scheme == "https")
     return resp
@@ -622,8 +694,12 @@ def reset_submit(request: Request, new: str = Form(...),
     who = con.execute("SELECT email FROM users WHERE id = ?", (uid,)).fetchone()
     if who is not None:
         _clear_throttle(who["email"])
-    # Signed in on the new password, after every other session was dropped.
-    resp = RedirectResponse("/", status_code=303)
+    # Signed in on the new password, after every other session was dropped,
+    # and straight on to My numbers if any are missing (same rule as login).
+    row = con.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    resp = RedirectResponse("/checkin" if _numbers_missing(con, row) else "/",
+                            status_code=303)
+    _flash_after_redirect(resp, request, "pw")
     resp.delete_cookie(RESET_COOKIE, path="/reset")
     resp.set_cookie(SESSION_COOKIE, create_session(con, uid), httponly=True,
                     samesite="lax", max_age=30 * 86400,
@@ -663,13 +739,14 @@ def passkey_login_begin(request: Request,
 
 @app.post("/login/passkey/finish")
 @_passkey_json
-def passkey_login_finish(request: Request, body: dict = Body(...),
+def passkey_login_finish(request: Request, body: dict = Body(...), next: str = "",
                          con: sqlite3.Connection = Depends(db_dep)):
+    # next= rides the query string, not the body: the body is the WebAuthn
+    # assertion and passkeys.finish_login reads it whole.
     uid = passkeys.finish_login(con, request, body)
     token = create_session(con, uid)
     row = con.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
-    resp = JSONResponse({"ok": True,
-                         "next": "/account" if row["must_change_password"] else "/"})
+    resp = JSONResponse({"ok": True, "next": _after_login(con, row, next)})
     resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
                     max_age=30 * 86400, secure=request.url.scheme == "https")
     return resp
@@ -700,16 +777,93 @@ def passkey_delete(pk: int, user=Depends(require_self),
     return RedirectResponse("/account", status_code=303)
 
 
+# When the reminders go out, in words. Must match the nudge CronTriggers in
+# lifespan (Monday 16:00, Tuesday 09:00 business time) and the presets in
+# alerts._NUDGE_KINDS_BY_PRESET.
+NUDGE_WHEN = {
+    "mon_tue": "Monday 4:00 PM. Again Tuesday 9:00 AM if any are still missing.",
+    "mon": "Monday 4:00 PM",
+    "tue": "Tuesday 9:00 AM",
+}
+PAUSE_MAX_DAYS = 366
+
+
+def _business_today() -> date:
+    return datetime.now(wk.BUSINESS_TZ).date()
+
+
+def _next_monday(d: date) -> date:
+    return d + timedelta(days=7 - d.weekday())
+
+
+def _reminders(con: sqlite3.Connection, user: sqlite3.Row) -> dict:
+    """The "My reminders" card: where and when nudges reach this person, and
+    whether they are paused. Read-only except the pause - the channel itself
+    is an admin setting (Admin > People), because it carries the address a
+    sign-in link is sent to."""
+    today = _business_today()
+    on = (dbm.get_setting(con, "nudges_enabled", "0") == "1"
+          and dbm.get_setting(con, "alerts_enabled", "0") == "1")
+    preset = dbm.get_setting(con, "nudge_preset", "mon_tue") or "mon_tue"
+    paused = features.reminders_paused(user, today)
+    return {
+        "where": channels.LABELS.get(channels.user_channel(user), "Slack"),
+        "reachable": channels.ready(con, user),
+        "when": NUDGE_WHEN.get(preset, NUDGE_WHEN["mon_tue"]) if on else None,
+        "paused_until": (date.fromisoformat(user["reminders_paused_until"])
+                         if paused else None),
+        "week_until": _next_monday(today),
+        "min_date": (today + timedelta(days=1)).isoformat(),
+        "max_date": (today + timedelta(days=PAUSE_MAX_DAYS)).isoformat(),
+    }
+
+
 def _account_render(request: Request, con: sqlite3.Connection, user, **ctx):
-    return render(request, "account.html", user=user, active="",
-                  min_len=PASSWORD_MIN,
-                  keys=passkeys.credentials_for(con, user["id"]), **ctx)
+    limited = is_limited(request)
+    return render(request, "account.html", user=user, active="account",
+                  min_len=PASSWORD_MIN, limited=limited,
+                  rem=_reminders(con, user),
+                  keys=[] if limited else passkeys.credentials_for(con, user["id"]),
+                  **ctx)
 
 
 @app.get("/account", response_class=HTMLResponse)
-def account_page(request: Request, user=Depends(require_viewer),
+def account_page(request: Request, pick: str = "", user=Depends(require_viewer),
                  con: sqlite3.Connection = Depends(db_dep)):
-    return _account_render(request, con, user)
+    """Open to a Slack-link (limited) session too, for the reminder pause.
+    Password and passkeys stay behind require_self, which refuses it.
+    ?pick=date opens the "until a date" picker without any JavaScript."""
+    return _account_render(request, con, user, pick_date=pick == "date")
+
+
+@app.post("/account/reminders", response_class=HTMLResponse)
+def pause_reminders(request: Request, pause: str = Form(...), until: str = Form(""),
+                    user=Depends(require_viewer),
+                    con: sqlite3.Connection = Depends(db_dep)):
+    """I'm out: pause my nudges and red DMs until a date (they resume ON it).
+    Allowed from a Slack-link session (auth.link_scope_allows) - the person
+    who got the nudge is the one who is away - but only for yourself: never
+    under view-as, where `user` is somebody else."""
+    if getattr(request.state, "impersonator", None) is not None:
+        raise HTTPException(403, "Exit view-as to change your own reminders")
+    today = _business_today()
+    if pause == "week":
+        resume: Optional[date] = _next_monday(today)
+    elif pause == "date":
+        try:
+            resume = date.fromisoformat(until)
+        except ValueError:
+            resume = None
+        if resume is None or not (today < resume <= today + timedelta(days=PAUSE_MAX_DAYS)):
+            return _account_render(request, con, user, flash_kind="err", pick_date=True,
+                                   flash="Pick a day after today, up to a year out.")
+    elif pause == "off":
+        resume = None
+    else:
+        raise HTTPException(422, "Unknown choice")
+    con.execute("UPDATE users SET reminders_paused_until = ? WHERE id = ?",
+                (resume.isoformat() if resume else None, user["id"]))
+    return RedirectResponse("/account", status_code=303)
 
 
 @app.post("/account/password")
@@ -719,11 +873,11 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
     # require_self: a password is a credential, so view-as must not set one
     # for the account being viewed.
     if not verify_password(current, user["password_hash"]):
-        return _account_render(request, con, user,
+        return _account_render(request, con, user, pw_open=True,
                                flash="Current password is wrong.", flash_kind="err")
     if len(new) < PASSWORD_MIN:
         return _account_render(
-            request, con, user, flash_kind="err",
+            request, con, user, flash_kind="err", pw_open=True,
             flash=f"New password must be {PASSWORD_MIN}+ characters.")
     con.execute("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
                 (hash_password(new), user["id"]))
@@ -731,7 +885,9 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
     # every OTHER session, keep this one.
     con.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
                 (user["id"], session_hash(request) or ""))
-    return RedirectResponse("/", status_code=303)
+    resp = RedirectResponse("/checkin" if _numbers_missing(con, user) else "/",
+                            status_code=303)
+    return _flash_after_redirect(resp, request, "pw")
 
 
 # ---------------------------------------------------------------- scorecard
@@ -872,6 +1028,23 @@ def cell_save(metric_id: int, week: str, request: Request, value: str = Form(...
     return _render_row(request, con, user, metric_id)
 
 
+# ------------------------------------- own-metric writes for Slack-link sessions
+def require_editor_own_metric(metric_id: int, request: Request,
+                              user=Depends(require_editor),
+                              con: sqlite3.Connection = Depends(data_db_dep)):
+    """require_editor, plus: a Slack-link (limited) session may only touch a
+    metric it OWNS. auth.link_scope_allows lets the path through; ownership
+    needs the metric row, so it is checked here, as a dependency, so a route
+    cannot forget it. A full session is unchanged. Same DRI rule as
+    _link_session_owns on the 1-3-1 routes."""
+    if is_limited(request):
+        m = con.execute("SELECT dri_user_id FROM metrics WHERE id = ?",
+                        (metric_id,)).fetchone()
+        if m is None or m["dri_user_id"] != _data_actor_id(con, user):
+            raise full_login_required(request)
+    return user
+
+
 # ------------------------------------------------- quick edit (board pencil)
 # How much one tap of - / + moves a numeric value. One, because the job this
 # exists for is "someone rang, that is one more": counts are what people carry
@@ -928,7 +1101,7 @@ def _quick_render(request: Request, con: sqlite3.Connection, metric_id: int,
 
 @app.get("/quick/{metric_id}", response_class=HTMLResponse)
 def quick_edit_form(metric_id: int, request: Request, week: str = "",
-                    origin: str = "", user=Depends(require_editor),
+                    origin: str = "", user=Depends(require_editor_own_metric),
                     con: sqlite3.Connection = Depends(data_db_dep)):
     return _quick_render(request, con, metric_id, week,
                          origin=origin if origin in QUICK_ORIGINS else "")
@@ -937,7 +1110,7 @@ def quick_edit_form(metric_id: int, request: Request, week: str = "",
 @app.post("/quick/{metric_id}/{week}", response_class=HTMLResponse)
 def quick_edit_save(metric_id: int, week: str, request: Request,
                     value: str = Form(""), origin: str = Form(""),
-                    user=Depends(require_editor),
+                    user=Depends(require_editor_own_metric),
                     con: sqlite3.Connection = Depends(data_db_dep)):
     """Save and swap the row behind the dialog out of band.
 
@@ -1033,24 +1206,37 @@ def _checkin_progress(items) -> dict:
 
 @app.get("/checkin", response_class=HTMLResponse)
 def checkin_page(request: Request, t: str = "", saved: str = "", week: str = "",
+                 next: str = "",
                  con: sqlite3.Connection = Depends(data_db_dep),
                  real: sqlite3.Connection = Depends(db_dep)):
     """One focused page: enter your own numbers. Reached from the nav, the
-    post-login redirect, or a Slack magic link (?t=) that signs the DRI in."""
+    post-login redirect, or a Slack magic link (?t=) that signs the DRI in.
+    A link may carry next= (the red DM's /m/<id> or /131/...), where the
+    browser goes once signed in."""
     user = user_from_request(request, real)
+    if t:
+        dest = _link_next(next)
+        if user is not None:
+            # Already signed in: just go where the link points, and drop the
+            # token from the address bar.
+            return RedirectResponse(dest, status_code=303)
+        uid = consume_magic_link(real, t)
+        if uid is None:
+            # Expired, replaced or mistyped: say so, and keep the destination.
+            params = {"why": "expired"}
+            if dest != "/checkin":
+                params["next"] = dest
+            return RedirectResponse("/login?" + urlencode(params), status_code=303)
+        # LIMITED session (auth.CHECKIN_SCOPE): your own numbers, your own
+        # 1-3-1s, read the board - for 12 hours. Never the owner's full role:
+        # an admin's nudge must not be an admin session.
+        token = create_session(real, uid, scope=CHECKIN_SCOPE)
+        resp = RedirectResponse(dest, status_code=303)  # clean URL
+        resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
+                        max_age=int(session_ttl(CHECKIN_SCOPE).total_seconds()),
+                        secure=request.url.scheme == "https")
+        return resp
     if user is None:
-        if t:
-            uid = consume_magic_link(real, t)
-            if uid is not None:
-                # LIMITED session (auth.CHECKIN_SCOPE): enter numbers, file
-                # your 1-3-1s, read the board - for 12 hours. Never the owner's
-                # full role: an admin's nudge must not be an admin session.
-                token = create_session(real, uid, scope=CHECKIN_SCOPE)
-                resp = RedirectResponse("/checkin", status_code=303)  # clean URL
-                resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
-                                max_age=int(session_ttl(CHECKIN_SCOPE).total_seconds()),
-                                secure=request.url.scheme == "https")
-                return resp
         return RedirectResponse("/login", status_code=303)
     if user["role"] == "viewer":
         raise HTTPException(403, "Viewers have no numbers to enter")
@@ -1073,7 +1259,7 @@ def checkin_page(request: Request, t: str = "", saved: str = "", week: str = "",
 
 @app.post("/checkin/{metric_id}/{week}", response_class=HTMLResponse)
 def checkin_save(metric_id: int, week: str, request: Request, value: str = Form(""),
-                 user=Depends(require_editor),
+                 user=Depends(require_editor_own_metric),
                  con: sqlite3.Connection = Depends(data_db_dep)):
     m = _metric_or_404(con, metric_id)
     w = wk.parse_week(week)
@@ -1100,6 +1286,18 @@ def checkin_save(metric_id: int, week: str, request: Request, value: str = Form(
         '{{ checkin_row(item, vm) }}{{ progress_oob(prog) }}').render(
         item=item, vm=vm, prog=_checkin_progress(items))
     return HTMLResponse(html)
+
+
+# Where a check-in link may send you once it has signed you in: My numbers,
+# a metric page, or a 1-3-1 - the pages a limited session can open. Anything
+# else falls back to /checkin rather than bouncing off the scope check.
+_LINK_NEXT = re.compile(r"^/(?:checkin(?:/[\w-]*)?|m/\d+|131/\d+/\d{4}-\d{2}-\d{2})$")
+
+
+def _link_next(target: str) -> str:
+    if target and _is_local_path(target) and _LINK_NEXT.match(target):
+        return target
+    return "/checkin"
 
 
 # ------------------------------------------------------- catch up on gaps
