@@ -83,9 +83,17 @@ detail in a thread:
   ask, never the first.
 
 **The DM** carries everything addressed to one person, batched into one message
-each: their missing numbers with targets, a magic link and the typed-reply
-shortcut (Monday 16:00, Tuesday 09:00 and again with Wednesday's roll-up), and
-every red on a metric they own including week 1.
+each: their missing numbers with goals, a sign-in link and the typed-reply
+shortcut (Monday 16:00, Tuesday 09:00 and again with Wednesday's roll-up, which
+opens "These are late. They were due Monday."), and every red on a metric they
+own including week 1: "Calls went red last week (3, goal 6). See why", the link
+signing them in (a check-in link, private channels only) and landing on the
+metric's page - or on its 1-3-1, with the rung in plain words ("Write a 1-3-1
+before the team meeting", "Book a 15-minute talk this week", "Talk about a
+bigger change"), when the 1-3-1 is switched on. With it off, the DM never
+mentions a 1-3-1. Anyone who paused their reminders on the Account page ("I'm
+out": this week, or until a date; they resume ON that date) gets no nudge and
+no red DM until then.
 
 Ordering is load-bearing: private, private, then public. Two quiet chances
 before a name appears in a channel is what makes the Wednesday post mean
@@ -143,7 +151,14 @@ reconfiguring Slack first.
   surfaces on Admin > Activity. Logging in lands here automatically
   whenever numbers are missing; a nav badge shows the count. Nudges
   deep-link here via expiring magic links (`?t=`) that sign the DRI
-  straight in - no password on a phone.
+  straight in - no password on a phone. That is a LIMITED session (12
+  hours, never extended): it can add and change the person's OWN numbers
+  (My numbers, the board pencil on their own rows, the 1-3-1 for their own
+  metric), read the board and metric pages, and pause their own reminders.
+  Anything else - someone else's number, admin, password, passkeys - sends
+  them to sign in ("Your Slack link only opens your own numbers"), and they
+  land back where they were going. A link may carry `next=` (a metric page
+  or a 1-3-1); an old link goes to sign-in with "That link is too old".
 - **Admin**: sections/metrics CRUD (type, DRI, direction, rollup, start week,
   archive), per-quarter targets, users (roles: admin/editor/viewer, temp
   passwords, deactivate), API tokens, Slack settings, display-token rotation.
@@ -231,24 +246,30 @@ DRIs whose due-week numbers are missing get a message - Monday 16:00 and/or
 Tuesday 09:00 Chicago, each metric nudged at most once per round. Slack is
 the first-class channel; each user's channel is chosen on the Users page:
 
-- The DM leads with the magic link as a named link ("Update your numbers
-  here" - rendered per channel: `<url|label>` on Slack and Google Chat,
-  markdown on Teams, a bare URL where there is no markup to render), then
-  lists the missing metrics with targets, then offers the typed reply. Link
+- The DM reads "Please add your 4 numbers for the week of Nov 30.", then an
+  "Add my numbers" link (rendered per channel: `<url|label>` on Slack and
+  Google Chat, markdown on Teams, "Add my numbers: <url>" where there is no
+  markup), then the numbered list with each goal ("3. Calls (goal 12)"), then
+  "Or reply here, like: 8, 12, 9, 250" - one made-up value per item. Link
   first because it works for every metric type on every channel; the reply is
-  the shortcut for people who would rather not leave the thread.
-- Replying `1: 12, 2: G` records those values directly - parsed by a strict
-  deterministic grammar, **never by AI** - and a confirmation DM reports the
-  saved values with their scored colors. `help` re-sends the numbered list.
-  Bad items come back itemized. The grammar is forgiving about shape but not
-  about meaning: `1: 12`, `1. 12`, `1) 12`, `#1 12`, `1 - 12` and one-per-line
-  all work, a comma inside a number stays part of it (`1: $1,500`), and a
-  bare list is taken in order **only** when its length exactly matches the
-  metrics asked for - a partial list would be guessing which were answered.
-  `1.5` stays the number 1.5, never item 1 value 5.
-- The numbered list each user was shown is pinned server-side
-  (slack_prompts), so filling a metric on the web between nudge and reply
-  can never shift someone's reply onto the wrong metric.
+  the shortcut for people who would rather not leave the thread. No quarter
+  codes, no "gray", no "check-in".
+- Replies are parsed by a strict deterministic grammar, **never by AI**.
+  A bare list whose count equals the open list is taken in order, separated
+  by spaces, commas or both ("8 12 9 250", "8, 12, 9, 250"); a short one is
+  refused with "I got 3 numbers, but you have 4 to add", never guessed.
+  Numbered items work too: `1: 12`, `1. 12`, `1) 12`, `#1 12`, `1 - 12`,
+  one per line. A comma inside a number stays part of it (`$1,500`); `12%`
+  and `1.5k` (replies only) are accepted; `1.5` stays the number 1.5, never
+  item 1 value 5. The confirmation lists what was saved with its colour and
+  ends "Got 2 of 4. Still missing: 3, 4." or "All done for the week of Nov
+  30. Thanks!". Errors are plain: "Your list goes 1 to 4. There is no number
+  8.", "Type just the number, like 12." `help` re-sends what is still open.
+- Numbering is fixed for the WEEK. The first nudge numbers what is missing
+  and pins it server-side (slack_prompts); later nudges keep those numbers
+  (Tuesday's two leftovers are still "3." and "4.") and only append new ones,
+  so a reply to either message - or a number filled on the web in between -
+  can never land on the wrong metric.
 - Entries land with `source='slack'`, attributed to the replying user.
 - Inbound events are verified with Slack request signing (signing secret,
   5-minute replay window) and deduplicated by event id.
@@ -271,8 +292,9 @@ channel is not configured are simply skipped by the sweep):
   write `source='sms'` / `'whatsapp'`.
 - **Microsoft Teams / Google Chat** - notify-only (incoming webhooks post to
   one shared channel/space; per-user DMs would need a full bot). The post
-  leads with the owner's name, lists their missing metrics, and carries the
-  magic link; no reply parsing.
+  leads with the owner's name and lists their missing metrics. It carries the
+  plain /checkin link, never a sign-in link (anyone in the space could use
+  it); no reply parsing.
 
 All two-way channels share one reply pipeline (`app/replies.py`) and the
 pinned prompt list, so the grammar, confirmations, and safety rules are

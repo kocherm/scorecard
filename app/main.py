@@ -462,11 +462,10 @@ def _after_login(con: sqlite3.Connection, row: sqlite3.Row, nxt: str) -> str:
 
 
 def _numbers_missing(con: sqlite3.Connection, row: sqlite3.Row) -> bool:
-    """DRIs with numbers still missing for the due week. Suppressed in demo
-    mode: /checkin would show demo data, and steering someone there to "fix"
-    real numbers would be a lie."""
+    """DRIs with numbers still missing for the due week. Not suppressed in
+    screenshot mode: that mode changes only what the Board and TV show, and
+    My numbers always reads and writes the real DB."""
     return (row["role"] != "viewer"
-            and dbm.get_setting(con, "display_demo_data", "0") != "1"
             and bool(entry_ops.missing_due_metrics(con, row["id"],
                                                    datetime.now(timezone.utc))))
 

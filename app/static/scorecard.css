@@ -908,9 +908,9 @@ body.login-page {
 .acct-hint a { color: #B8480F; font-weight: 600; }
 .acct-pause { padding: 14px 16px 12px; border-top: 1px solid var(--pearl); }
 .acct-pause h3 { margin: 0; font-size: 17px; font-weight: 600; color: var(--navy); }
-.acct-choices { display: flex; gap: 8px; margin-top: 10px; }
-.acct-choices form { flex: 1; display: flex; }
-.acct-choice { flex: 1; min-height: 52px; font-size: 16px; font-weight: 600;
+.acct-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.acct-choices form { flex: 1 1 0; display: flex; }
+.acct-choice { flex: 1 1 0; margin: 0; min-height: 52px; font-size: 16px; font-weight: 600;
   display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .acct-choice.on { border-color: var(--navy); }
 .acct-date { margin-top: 12px; }
@@ -924,14 +924,15 @@ body.login-page {
 .acct-paused b { font-weight: 600; }
 .acct-link { min-height: 44px; padding: 0; border: none; background: none; cursor: pointer;
   color: #B8480F; font: inherit; font-size: 14px; font-weight: 600; }
-.acct-folds details + details { border-top: 1px solid var(--pearl); }
-.acct-folds summary { display: flex; align-items: center; min-height: 52px; padding: 0 16px;
+.panel.acct-folds details { border: 0; padding: 0; margin: 0; }
+.panel.acct-folds details + details { border-top: 1px solid var(--pearl); }
+.panel.acct-folds details summary { display: flex; align-items: center; min-height: 52px; padding: 0 16px;
   cursor: pointer; font-size: 14px; font-weight: 500; color: var(--ink); list-style: none; }
-.acct-folds summary::-webkit-details-marker { display: none; }
-.acct-folds summary::after { content: ""; margin-left: auto; width: 8px; height: 8px;
+.panel.acct-folds details summary::-webkit-details-marker { display: none; }
+.panel.acct-folds details summary::after { content: ""; margin-left: auto; width: 8px; height: 8px;
   border-right: 2px solid var(--slate); border-bottom: 2px solid var(--slate);
   transform: rotate(45deg); transition: transform .15s var(--ease); }
-.acct-folds details[open] > summary::after { transform: rotate(-135deg); }
+.panel.acct-folds details[open] > summary::after { transform: rotate(-135deg); }
 .acct-fold { padding: 0 16px 16px; }
 
 /* ---------- TV board: dark, fixed-viewport, glanceable across a room ----------
