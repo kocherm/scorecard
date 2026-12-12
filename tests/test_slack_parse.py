@@ -67,3 +67,39 @@ def test_garbage_and_empty_are_errors():
 
 def test_value_text_is_preserved_verbatim():
     assert parse_reply("3: on track") == [(3, "on track")]
+
+
+def test_bare_lists_by_spaces_commas_or_both():
+    want = [(1, "8"), (2, "12"), (3, "9"), (4, "250")]
+    assert parse_reply("8 12 9 250", expected=4) == want
+    assert parse_reply("8, 12, 9, 250", expected=4) == want
+    assert parse_reply("8,12, 9 250", expected=4) == want
+    assert parse_reply("8\n12\n9\n250", expected=4) == want
+
+
+def test_bare_list_values_as_thumbs_type_them():
+    assert parse_reply("$1,500 12% 1.5k G", expected=4) == [
+        (1, "$1,500"), (2, "12%"), (3, "1.5k"), (4, "G")]
+    assert parse_reply("yes, no", expected=2) == [(1, "yes"), (2, "no")]
+
+
+def test_a_wrong_count_is_not_guessed():
+    assert "you have 4 to add" in parse_reply("8 12 9", expected=4)
+    assert "you have 4 to add" in parse_reply("8, 12, 9", expected=4)
+    # Two numbered pairs are still two numbered items, whatever the count.
+    assert parse_reply("1 12, 2 14", expected=3) == [(1, "12"), (2, "14")]
+
+
+def test_a_numbered_reply_is_never_read_as_a_bare_list():
+    # "1." and "2)" are indexes, not values, so these stay numbered even when
+    # the token count happens to match.
+    assert parse_reply("1. 8 2. 12", expected=4) != [
+        (1, "1."), (2, "8"), (3, "2."), (4, "12")]
+    assert parse_reply("1: 8, 2: 12", expected=4) == [(1, "8"), (2, "12")]
+
+
+def test_k_shorthand_expands_for_replies_only():
+    from app.replies import expand_k
+    assert expand_k("1.5k") == "1500"
+    assert expand_k("$2K") == "2000"
+    assert expand_k("12") == "12" and expand_k("G") == "G"

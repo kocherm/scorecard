@@ -171,11 +171,19 @@ def test_a_pending_week_does_not_re_escalate_the_reds_before_it(env, net):
         _red(con, 1, 0)
     assert alerts.red_sweep(TUE) == 1
     assert _claims() == {(1, "red_week3")}
-    assert "week 3 in a row" in net.dms()[0]["text"]
+    assert "red 3 weeks in a row" in net.dms()[0]["text"]
 
 
 # ---------------------------------------------------- 2. one red DM per person
-def test_three_reds_are_one_dm_with_a_1_3_1_link_each(env, net):
+def _signed_in_links(text):
+    """The /checkin?t=...&next=... links in a red DM, as (token, next)."""
+    import re
+    return re.findall(r"/checkin\?t=([\w-]+)&next=([^|>\s]+)", text)
+
+
+def test_three_reds_are_one_dm_with_a_sign_in_link_each(env, net):
+    """1-3-1 off (the default): no mention of it; each red says its number
+    and goal and links, signed in, to the metric's own page."""
     with dbm.get_db() as con:
         _red(con, 1, 0)
         _red(con, 2, 0, 1)
@@ -185,11 +193,41 @@ def test_three_reds_are_one_dm_with_a_1_3_1_link_each(env, net):
     dms = net.dms()
     assert [d["channel"] for d in dms] == ["U2"], "one message, not three"
     text = dms[0]["text"]
-    assert "3 metrics you own were red" in text
-    assert '"Metric 1" - week 1 in a row' in text
-    assert '"Metric 2" - week 2 in a row' in text
-    for mid in (1, 2, 3):
-        assert f"<{BASE}/131/{mid}/{DUE.isoformat()}|File the 1-3-1>" in text
+    assert "3 of your numbers are red." in text
+    assert "Metric 1 went red last week (2, goal 12)." in text
+    assert "Metric 2 is red 2 weeks in a row (2, goal 12)." in text
+    assert "1-3-1" not in text and "/131/" not in text
+    links = _signed_in_links(text)
+    assert [n for _, n in links] == ["/m/1", "/m/2", "/m/3"]
+    assert len({t for t, _ in links}) == 1, "one sign-in link minted per DM"
+    assert "|See why>" in text
+
+
+def test_with_the_1_3_1_on_the_dm_gives_the_ladder_in_plain_words(env, net):
+    with dbm.get_db() as con:
+        dbm.set_setting(con, "oto_enabled", "1")
+        _red(con, 1, 0)
+        _red(con, 2, 0, 1)
+        _fill_all(con, except_ids=(1, 2))
+    alerts.red_sweep(TUE)
+    text = net.dms()[0]["text"]
+    assert "Write a 1-3-1 before the team meeting." in text
+    assert "Book a 15-minute talk this week." in text
+    assert [n for _, n in _signed_in_links(text)] == [
+        f"/131/1/{DUE.isoformat()}", f"/131/2/{DUE.isoformat()}"]
+
+
+def test_a_paused_owner_gets_no_red_dm(env, net):
+    with dbm.get_db() as con:
+        con.execute("UPDATE users SET reminders_paused_until = '2026-09-07' WHERE id = 2")
+        _red(con, 1, 0)
+        _fill_all(con, except_ids=(1,))
+    assert alerts.red_sweep(TUE) == 0
+    assert net.dms() == []
+    with dbm.get_db() as con:
+        run = con.execute("SELECT detail FROM sweep_runs WHERE kind='red' "
+                          "ORDER BY id DESC").fetchone()
+    assert "paused their reminders" in run["detail"]
 
 
 def test_no_public_base_url_means_no_links_rather_than_broken_ones(env, net):
@@ -198,7 +236,8 @@ def test_no_public_base_url_means_no_links_rather_than_broken_ones(env, net):
         _red(con, 1, 0)
     assert alerts.red_sweep(TUE) == 1
     text = net.dms()[0]["text"]
-    assert "/131/" not in text and "1-3-1" in text
+    assert "/checkin" not in text and "/m/" not in text
+    assert "went red last week" in text
 
 
 def test_red_dms_go_over_the_owners_own_private_channel(env, net):
@@ -209,7 +248,8 @@ def test_red_dms_go_over_the_owners_own_private_channel(env, net):
     alerts.red_sweep(TUE)
     tg = [c for c in net.calls if "api.telegram.org" in c.url]
     assert len(tg) == 1 and tg[0].json["chat_id"] == "424242"
-    assert f"{BASE}/131/5/{DUE.isoformat()}" in tg[0].json["text"]
+    assert f"{BASE}/checkin?t=" in tg[0].json["text"]
+    assert "&next=/m/5" in tg[0].json["text"]
     assert not [c for c in net.calls if "teams.example.com" in c.url]
     # Tom's week-1 red reached nobody, so it is not marked sent.
     assert _claims() == {(5, "red_week1")}
@@ -320,7 +360,7 @@ def test_a_shared_channel_gets_the_plain_checkin_link(env, net):
     teams = [c for c in net.calls if "teams.example.com" in c.url]
     assert len(teams) == 1
     text = teams[0].json["text"]
-    assert f"[Update your numbers here]({BASE}/checkin)" in text
+    assert f"[Add my numbers]({BASE}/checkin)" in text
     assert "?t=" not in text
     slack = [d for d in net.dms() if d["channel"] == "U2"][0]["text"]
     assert f"<{BASE}/checkin?t=" in slack, "a private DM keeps its magic link"

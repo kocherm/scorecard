@@ -32,10 +32,13 @@ from collections import Counter
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 
 import httpx
+from urllib.parse import quote
 
 from . import channels
 from . import db as dbm
 from . import entry_ops
+from . import features
+from . import replies
 from . import grid as gridm
 from . import scoring as sc
 from . import weeks as wk
@@ -295,6 +298,20 @@ def reply_under(con: sqlite3.Connection, week: date, kind: str,
     return False
 
 
+def _cta(ch: str, url: str, label: str) -> str:
+    """A labelled link where the channel renders one (Slack, Teams, Google
+    Chat), else "Label: url" - a bare URL on SMS or Telegram says nothing
+    about what it opens."""
+    out = channels.link(ch, url, label)
+    return out if out != url else f"{label}: {url}"
+
+
+def _paused(u: sqlite3.Row, now: datetime) -> bool:
+    """The person said "I'm out" on their Account page: no nudges and no red
+    DMs until the date they gave (they resume ON it, business timezone)."""
+    return features.reminders_paused(u, now.astimezone(wk.BUSINESS_TZ).date())
+
+
 # ---------------------------------------------------------------- direct DMs
 def send_direct(con: sqlite3.Connection, u: sqlite3.Row, text: str) -> bool:
     """Deliver a message over the user's chosen channel (Slack first-class,
@@ -319,14 +336,15 @@ def compose_and_send_nudge(con: sqlite3.Connection, u: sqlite3.Row,
 
 def compose_nudge(con: sqlite3.Connection, u: sqlite3.Row, base: str,
                   now: datetime, *, overdue: bool = False) -> str | None:
-    """The check-in message for one user, or None if nothing is missing:
-    numbered list with targets and a check-in link, plus the reply format on
-    two-way channels (Slack/Telegram/Twilio). Two-way sends pin the numbering
-    in slack_prompts so replies can never resolve against a shifted list.
-    Teams/Google Chat post to a shared channel, so the text leads with the
-    owner's name and is link-only.
+    """The reminder for one user, or None if nothing is missing: the ask, an
+    "Add my numbers" link, the numbered list with goals, and on two-way
+    channels (Slack/Telegram/Twilio) the typed-reply shortcut. The numbers are
+    the person's numbers FOR THE WEEK (replies.pin_numbers): Tuesday's list
+    keeps Monday's "3." and "4.", so a reply to either message lands on the
+    same metric. Teams/Google Chat post to a shared channel, so the text
+    leads with the owner's name and is link-only.
 
-    The magic link (a 7-day login) goes only where channels.deliver_secret
+    The magic link (a 7-day sign-in) goes only where channels.deliver_secret
     says the message reaches one person. A Teams/Google Chat webhook posts to
     the whole space, so there the link is plain /checkin and they sign in -
     otherwise anyone in the space could click in as the owner for a week.
@@ -341,40 +359,24 @@ def compose_nudge(con: sqlite3.Connection, u: sqlite3.Row, base: str,
     if not missing:
         return None
     week = wk.last_closed_week(now)
-    two_way = channels.user_channel(u) in channels.TWO_WAY
-    if two_way:
-        con.execute(
-            """INSERT INTO slack_prompts (user_id, week_start, metric_ids, sent_at)
-               VALUES (?,?,?,datetime('now'))
-               ON CONFLICT(user_id) DO UPDATE SET week_start = excluded.week_start,
-                 metric_ids = excluded.metric_ids, sent_at = excluded.sent_at""",
-            (u["id"], week.isoformat(), json.dumps([m["id"] for m in missing])))
+    ch = channels.user_channel(u)
+    two_way = ch in channels.TWO_WAY
+    numbered = replies.pin_numbers(con, u["id"], week, missing, pin=two_way)
     url = (f"{base}/checkin?t={create_magic_link(con, u['id'])}"
            if channels.deliver_secret(con, u) else f"{base}/checkin")
-    cta = channels.link(channels.user_channel(u), url, "Update your numbers here")
-    when = f"the week of {week.strftime('%b %-d')} ({wk.quarter_label(week)})"
+    cta = _cta(ch, url, "Add my numbers")
+    n = len(numbered)
+    ask = (f"add your {n} {'number' if n == 1 else 'numbers'} for the week of "
+           f"{week.strftime('%b %-d')}.")
+    lead = f"Please {ask}" if two_way else f"{u['display_name']}, please {ask}"
     # Link first: tapping through is the path that works for everyone, on any
-    # metric type, with the targets visible. The typed reply is the shortcut
-    # for people who would rather not leave the thread.
-    if overdue:
-        lead = (f"Scorecard: your numbers for {when} are overdue - they were "
-                "due Monday and the board is showing them gray."
-                if two_way else
-                f"{u['display_name']} - scorecard numbers for {when} are "
-                "overdue (due Monday).")
-    else:
-        lead = (f"Scorecard check-in: your numbers for {when} are missing."
-                if two_way else
-                f"{u['display_name']} - scorecard numbers for {when} are missing.")
-    lines = [lead, "", cta, "", "Still missing:"]
-    for i, m in enumerate(missing, 1):
-        lines.append(f"{i}. {m['name']}{entry_ops.target_hint(con, m, week)}")
+    # metric type, with the goals visible. The typed reply is the shortcut for
+    # people who would rather not leave the thread.
+    lines = ["These are late. They were due Monday."] if overdue else []
+    lines += [lead, cta, ""]
+    lines += [replies.item_line(con, i, m, week) for i, m in numbered]
     if two_way:
-        example = ", ".join(
-            f"{i}: {'G' if m['metric_type'] == 'status' else ('yes' if m['metric_type'] == 'binary' else '12')}"
-            for i, m in enumerate(missing[:2], 1))
-        lines += ["", f'Or, you can reply here like "{example}" '
-                      "and I will record them."]
+        lines += ["", f"Or reply here, like: {replies.example([m for _, m in numbered])}"]
     return "\n".join(lines)
 
 
@@ -393,7 +395,7 @@ def _dm_owners(con: sqlite3.Connection, user_ids: set[int], now: datetime,
     for uid in sorted(user_ids):
         u = con.execute("SELECT * FROM users WHERE id=? AND is_active=1",
                         (uid,)).fetchone()
-        if u is None:
+        if u is None or _paused(u, now):
             continue
         if not channels.ready(con, u) or not base:
             unreachable += 1
@@ -611,15 +613,22 @@ def red_sweep(now: datetime | None = None) -> int:
         for row, level in fresh:
             if row.dri_user_id:
                 by_owner.setdefault(row.dri_user_id, []).append((row, level))
-        dm_sent = dm_failed = unreachable = 0
+        dm_sent = dm_failed = unreachable = paused = 0
+        oto = features.oto_enabled(con)
         for uid in sorted(by_owner):
             u = con.execute("SELECT * FROM users WHERE id=? AND is_active=1",
                             (uid,)).fetchone()
+            if u is not None and _paused(u, now):
+                paused += 1
+                continue
             if u is None or not channels.deliver_secret(con, u):
                 unreachable += 1
                 continue
-            if send_direct(con, u, _red_dm_text(u, by_owner[uid], week, label,
-                                                base)):
+            # The text mints a sign-in link (a write): commit it before the
+            # network call, like the nudges do.
+            text = _red_dm_text(con, u, by_owner[uid], week, base, oto)
+            _commit(con)
+            if send_direct(con, u, text):
                 dm_sent += 1
                 delivered.update(row.metric_id for row, _ in by_owner[uid])
             else:
@@ -662,6 +671,9 @@ def red_sweep(now: datetime | None = None) -> int:
         if unreachable:
             run.append(f"{unreachable} {'owner has' if unreachable == 1 else 'owners have'}"
                        " no private message channel configured.")
+        if paused:
+            run.append(f"{paused} {'owner has' if paused == 1 else 'owners have'}"
+                       " paused their reminders, so got no DM.")
         if undelivered:
             run.append(f"{len(undelivered)} not delivered anywhere; "
                        "they will be retried on the next run.")
@@ -672,25 +684,53 @@ def red_sweep(now: datetime | None = None) -> int:
         return _record_run(con, "red", outcome, " ".join(run), n)
 
 
-def _red_dm_text(u: sqlite3.Row, items: list, week: date, label: str,
-                 base: str) -> str:
-    """Every red one person owns, in one message: each metric with its streak,
-    its rung of the ladder, and a link to file the 1-3-1. Links are absolute
-    and built only from public_base_url (never a request's Host); with no base
-    URL they are left out rather than sent broken."""
+# The ladder in plain words, for the DM when the 1-3-1 is switched on
+# (features.oto_enabled). The channel thread keeps LADDER_TEXT.
+DM_LADDER = {
+    1: "Write a 1-3-1 before the team meeting.",
+    2: "Book a 15-minute talk this week.",
+    3: "Talk about a bigger change.",
+}
+
+
+def _red_dm_text(con: sqlite3.Connection, u: sqlite3.Row, items: list,
+                 week: date, base: str, oto: bool) -> str:
+    """Every red one person owns, in one message: each metric with last
+    week's number and goal, and a link that SIGNS THEM IN (a check-in magic
+    link, limited session) and lands on the metric's page - or on its 1-3-1
+    when the 1-3-1 is switched on. With the 1-3-1 off, nothing here mentions
+    it: a red number is just red, and "See why" shows the weeks behind it.
+
+    Only ever called for a private channel (red_sweep checks deliver_secret),
+    so the sign-in link is never posted into a shared space. Links are
+    absolute and built only from public_base_url (never a request's Host);
+    with no base URL they are left out rather than sent broken. Writes (the
+    magic link) but does not send."""
     ch = channels.user_channel(u)
-    when = f"{label} (week of {week.strftime('%b %-d')})"
-    lines = [f"Scorecard: a metric you own was red in {when}."
-             if len(items) == 1 else
-             f"Scorecard: {len(items)} metrics you own were red in {when}."]
+    token = create_magic_link(con, u["id"]) if base else None
+    lines = [] if len(items) == 1 else [f"{len(items)} of your numbers are red.", ""]
     for row, level in items:
-        lines += ["", f"\"{row.name}\" - week {row.red_streak} in a row. "
-                      f"{LADDER_TEXT[level]}"]
-        if base:
-            lines.append(channels.link(
-                ch, f"{base}/131/{row.metric_id}/{week.isoformat()}",
-                "File the 1-3-1"))
-    return "\n".join(lines)
+        cell = next((c for c in row.cells if c.week == week), None)
+        shown = (cell.display if cell and cell.display else row.actual_display) or "-"
+        goal = (gridm.fmt_value(row.metric_type, row.unit, cell.target)
+                if cell and cell.target is not None else "")
+        if row.metric_type == "status":
+            goal = "G"
+        nums = f"{shown}, goal {goal}" if goal else shown
+        what = (f"{row.name} went red last week ({nums})." if row.red_streak <= 1 else
+                f"{row.name} is red {row.red_streak} weeks in a row ({nums}).")
+        if oto:
+            what += " " + DM_LADDER[level]
+        if token:
+            dest = (f"/131/{row.metric_id}/{week.isoformat()}" if oto
+                    else f"/m/{row.metric_id}")
+            url = f"{base}/checkin?t={token}&next={quote(dest, safe='/')}"
+            label = "Write the 1-3-1" if oto else "See why"
+            what += " " + _cta(ch, url, label)
+        lines.append(what)
+        if len(items) > 1:
+            lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 # ---------------------------------------------------------------- nudges
@@ -724,8 +764,11 @@ def nudge_sweep(kind: str = "nudge1", now: datetime | None = None) -> int:
                                "would be broken. Nothing was sent.")
         week = wk.last_closed_week(now)
         users = con.execute("SELECT * FROM users WHERE is_active = 1").fetchall()
-        owed, unreachable, failed = 0, 0, 0
+        owed, unreachable, failed, paused = 0, 0, 0, 0
         for u in users:
+            if _paused(u, now):
+                paused += 1 if entry_ops.missing_due_metrics(con, u["id"], now) else 0
+                continue
             if not channels.ready(con, u):
                 if entry_ops.missing_due_metrics(con, u["id"], now):
                     owed += 1
@@ -749,7 +792,8 @@ def nudge_sweep(kind: str = "nudge1", now: datetime | None = None) -> int:
         if n:
             detail = f"Messaged {n} {'person' if n == 1 else 'people'}."
         elif not owed:
-            detail = "Nobody was missing a number."
+            detail = ("Nobody was missing a number." if not paused else
+                      "Nobody else was missing a number.")
         elif failed:
             detail = "Nobody was messaged."
         else:
@@ -762,6 +806,9 @@ def nudge_sweep(kind: str = "nudge1", now: datetime | None = None) -> int:
         if unreachable:
             detail += (f" {unreachable} owed numbers but had no channel "
                        "configured, so they were skipped.")
+        if paused:
+            detail += (f" {paused} owed numbers but paused their reminders, "
+                       "so they were skipped.")
         outcome = "sent" if n else ("error" if failed else "nothing")
         return _record_run(con, kind, outcome, detail, n)
 

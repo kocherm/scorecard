@@ -83,7 +83,7 @@ def test_telegram_reply_writes_entry_and_confirms(env):
         e = con.execute("SELECT * FROM entries WHERE metric_id=1").fetchone()
     assert (e["value_numeric"], e["source"], e["entered_by_user_id"]) == (12.0, "telegram", 1)
     chat, text = tg_sent[-1]
-    assert chat == "424242" and "Calls = 12 (green)" in text
+    assert chat == "424242" and "Calls 12 (green)" in text
 
 
 def test_telegram_bad_secret_403(env):
@@ -106,7 +106,7 @@ def test_whatsapp_reply_writes_entry_and_answers_in_twiml(env):
     client, _ = env
     r = twilio_post(client, {"From": "whatsapp:+15551234567", "Body": "1: 11"})
     assert r.status_code == 200
-    assert "Recorded" in r.text and "<Message>" in r.text
+    assert "Saved for the week of" in r.text and "<Message>" in r.text
     with dbm.get_db() as con:
         e = con.execute("SELECT * FROM entries WHERE metric_id=1").fetchone()
     assert (e["value_numeric"], e["source"], e["entered_by_user_id"]) == (11.0, "whatsapp", 2)
