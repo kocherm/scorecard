@@ -1,27 +1,42 @@
-{# "Act on this": the footer strip of the full board, given the whole screen.
-   Same tv.actions the board's footer uses - reds with their escalation step
-   and stales - just readable from across the room. Rotation skips this view
-   when tv.actions is empty (main._view_has_content), so the clear state below
-   only shows on a pinned ?view=act. #}
-<section class="v-act" style="--n:{{ tv.actions|length if tv.actions else 1 }}">
-  {% for a in tv.actions %}
-  <article class="va-card{{ ' stale' if a.kind != 'red' }}">
-    <div class="va-badge {{ 'r' if a.kind == 'red' else 's' }}">{{ a.badge }}</div>
-    <h2 class="va-name">{{ a.name }}</h2>
-    <div class="va-num">{{ a.value_display }}{% if a.target_display != '-' %}<small>vs {{ a.target_display }}</small>{% endif %}</div>
-    <div class="va-step">{{ a.next_step }}</div>
-    <div class="va-who">{% if a.initials %}<i class="b-av">{{ a.initials }}</i>{% endif %}<b>{{ a.dri_name }}</b></div>
+{# "Needs you": who owes the room something about last week, readable from
+   across it. Reds are one card per metric (the number, then whose it is, then
+   the next step); numbers not in yet are grouped under their owner, so four
+   missing numbers are one card with a name on it, not four. Built by
+   grid._tv_needs from the same GridVM as the board. Rotation skips this
+   view when there is nothing on it (main._view_has_content), so the clear
+   state below only shows on a pinned ?view=act. #}
+{% set n = (tv.needs|length + (1 if tv.needs_more else 0)) if tv.needs else 1 %}
+<section class="v-act" style="--n:{{ n }}; --cols:{{ 3 if n > 4 else (n if n > 1 else 1) }}">
+  {% for c in tv.needs %}
+  {% if c.kind == 'red' %}
+  <article class="va-card">
+    <div class="va-badge r">{{ c.badge }}</div>
+    <h2 class="va-name">{{ c.title }}</h2>
+    {% if c.value_display %}<div class="va-num">{{ c.value_display }}{% if c.target_display and c.target_display != '-' %}<small>goal {{ c.target_display }}</small>{% endif %}</div>{% endif %}
+    <div class="va-who">{{ c.owner or 'No owner' }}</div>
+    {% if c.step %}<div class="va-step">{{ c.step }}</div>{% endif %}
   </article>
+  {% else %}
+  <article class="va-card stale">
+    <div class="va-badge s">{{ c.badge }}</div>
+    <h2 class="va-name">{{ c.title }}</h2>
+    <div class="va-who">{{ c.step }}</div>
+    <ul class="va-list">
+      {% for name in c.names[:3] %}<li>{{ name }}</li>{% endfor %}
+      {% if c.names|length > 3 %}<li class="more">+{{ c.names|length - 3 }} more</li>{% endif %}
+    </ul>
+  </article>
+  {% endif %}
   {% else %}
   <article class="va-card clear">
     <h2 class="va-name">All clear</h2>
-    <div class="va-step">Every metric updated, none red.</div>
+    <div class="va-step">Every number is in. None are red.</div>
   </article>
   {% endfor %}
-  {% if tv.more_actions %}
+  {% if tv.needs_more %}
   <article class="va-card more">
-    <div class="va-num">+{{ tv.more_actions }}</div>
-    <div class="va-step">more in edit mode</div>
+    <div class="va-name">+{{ tv.needs_more }} more</div>
+    <div class="va-step">on the board</div>
   </article>
   {% endif %}
 </section>

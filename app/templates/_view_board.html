@@ -1,35 +1,45 @@
+{# The full board. People first: the "Needs you" strip names whoever owes the
+   room something about last week (grid._tv_needs), above the goal band and
+   the numbers. Trend squares are the last three CLOSED weeks; client rows
+   (status sections) carry none, their colour word is the whole story. #}
+{% set state_word = {'green': 'Green', 'yellow': 'Yellow', 'red': 'Red', 'stale': 'Late', 'pending': 'Not in yet'} %}
+{% if tv.needs_people %}
+<section class="b-needs" aria-label="Needs you">
+  <div class="bn-label">Needs you</div>
+  {% for p in tv.needs_people %}
+  <div class="bn-person"><div class="bn-name">{{ p.name }}</div><div class="bn-line">{{ p.line }}</div></div>
+  {% endfor %}
+  {% if tv.needs_more_people %}<div class="bn-person more"><div class="bn-name">+{{ tv.needs_more_people }} more</div></div>{% endif %}
+</section>
+{% else %}
+<section class="b-needs clear"><div class="bn-label">All clear</div><div class="bn-line">Every number is in. None are red.</div></section>
+{% endif %}
+
 {% if tv.mrr %}
 <section class="b-goal">
   <div class="bg-numwrap">
     <div class="bg-eyebrow">Monthly recurring revenue</div>
     <div class="bg-big">{{ tv.mrr.value_display }}</div>
-    <div class="bg-asof{% if tv.mrr.asof_stale %} warn{% endif %}">{{ tv.mrr.asof_label }}{% if tv.mrr.asof_stale %} &middot; update due{% endif %}</div>
+    {% if tv.mrr.asof_stale %}<div class="bg-asof warn">{{ tv.mrr.asof_label|replace('wk of', 'Week of') }} &middot; update due</div>{% endif %}
   </div>
-  <div class="bg-trackwrap">
-    <div class="bg-meta">
-      {% if tv.mrr.pace_display != '-' %}
-      <span class="bg-delta {{ tv.mrr.pace_state }}">{{ tv.mrr.delta_display }} vs pace {{ tv.mrr.pace_display }}</span>
-      {% endif %}
-      {% if tv.mrr.dri_name != '-' %}
-      <span class="b-who"><i class="b-av">{{ tv.mrr.initials }}</i><b>{{ tv.mrr.dri_name.split()[0] }}</b></span>
-      {% endif %}
-      <span class="bg-goaltag">goal <b>{{ tv.mrr.goal_display }}</b></span>
-    </div>
-    <div class="bg-track">
-      <span class="fill" style="width:{{ tv.mrr.fill_pct }}%"></span>
-      {% if tv.mrr.pace_pct is not none %}<span class="pace" style="left:{{ tv.mrr.pace_pct }}%"><b>pace</b></span>{% endif %}
-      {% for m in tv.mrr.milestones %}<span class="tick" style="left:{{ m.pct }}%"><b>{{ m.label }}</b></span>{% endfor %}
-    </div>
+  <div class="bg-track" role="img" aria-label="{{ tv.mrr.fill_pct|round|int }} percent of the goal">
+    <span class="fill" style="width:{{ tv.mrr.fill_pct }}%"></span>
+    {% if tv.mrr.pace_pct is not none %}<span class="plan" style="left:{{ tv.mrr.pace_pct }}%"></span>{% endif %}
+  </div>
+  <div class="bg-side">
+    <div class="bg-goaltag">Goal <b>{{ tv.mrr.goal_display }}</b></div>
+    {% if tv.mrr.pace_display != '-' %}<div class="bg-delta {{ tv.mrr.pace_state }}">{{ tv.mrr.delta_display }} vs plan</div>{% endif %}
   </div>
 </section>
 {% endif %}
 
-<section class="b-cols{% if not tv.mrr %} tall{% endif %}{% if tv.columns|length == 1 %} one{% endif %}" style="--rows:{{ tv.board_rows }}; --secs:{{ tv.board_secs if tv.board_secs else 1 }}">
+<section class="b-cols{% if tv.columns|length == 1 %} one{% endif %}" style="--rows:{{ tv.board_rows }}; --secs:{{ tv.board_secs if tv.board_secs else 1 }}">
   {% for col in tv.columns %}
   <div class="b-col">
     {% for sec in col %}
     {% set owners = sec.rows|map(attribute='dri_first')|unique|list %}
-    {% if sec.name %}<div class="b-sec">{{ sec.name }}{% if sec.subcols > 1 and owners|length == 1 and owners[0] %}<span class="b-sec-who">&middot; {{ owners[0] }}</span>{% endif %}</div>{% endif %}
+    {% set status_sec = sec.rows and sec.rows|selectattr('metric_type', 'ne', 'status')|list|length == 0 %}
+    {% if sec.name %}<div class="b-sec">{{ sec.name }}{% if status_sec and owners|length == 1 and owners[0] %}<span class="b-sec-who">&middot; {{ owners[0] }}</span>{% endif %}</div>{% endif %}
     {% if sec.subcols > 1 %}
     {# A long roster flows into sub-columns (grid._layout_board) before any of
        it folds. Its owner is said once in the label when everyone shares one,
@@ -37,11 +47,9 @@
     <div class="b-grid" style="--k:{{ sec.subcols }}">
       {% for r in sec.rows %}
       <div class="b-row mini">
-        <span class="b-chip {{ r.latest_state }}">{{ r.latest_display if r.latest_display != '-' else '&mdash;'|safe }}</span>
+        <span class="b-chip {{ r.latest_state }}">{% if sec.subcols <= 2 %}{{ state_word.get(r.latest_state, r.latest_display) }}{% else %}{{ r.latest_display if r.latest_display != '-' else '&ndash;'|safe }}{% endif %}</span>
         <span class="b-name">{{ r.name }}{% if r.is_key %} <i class="star">&#9733;</i>{% endif %}
-          {%- if r.red_streak >= 1 %} <em class="b-flag red">wk {{ r.red_streak }}</em>
-          {%- elif r.latest_state == 'stale' %} <em class="b-flag">no data</em>{% endif %}</span>
-        <span class="b-trend">{% for sp in r.spark %}<i class="{{ sp.state }}"></i>{% endfor %}<i class="now {{ r.cur_state }}"></i></span>
+          {%- if r.red_streak >= 2 %} <em class="b-flag red">{{ r.red_streak }} wks red</em>{% endif %}</span>
       </div>
       {% endfor %}
       {% if sec.hidden %}
@@ -53,14 +61,19 @@
     </div>
     {% else %}
     {% for r in sec.rows %}
-    <div class="b-row">
-      <span class="b-chip {{ r.latest_state }}">{{ r.latest_display if r.latest_display != '-' else '&mdash;'|safe }}{% if r.metric_type == 'numeric' and r.target_display != '-' %}<small>/ {{ r.target_display }}</small>{% endif %}</span>
-      <span class="b-name">{{ r.name }}{% if r.is_key %} <i class="star">&#9733;</i>{% endif %}
-        {%- if r.red_streak >= 1 %} <em class="b-flag red">red wk {{ r.red_streak }}</em>
-        {%- elif r.latest_state == 'stale' %} <em class="b-flag">no data</em>
-        {%- elif r.week_note == 'last week' %} <em class="b-flag">last wk</em>{% endif %}</span>
-      <span class="b-trend">{% for sp in r.spark %}<i class="{{ sp.state }}"></i>{% endfor %}<i class="now {{ r.cur_state }}"></i></span>
-      <span class="b-who">{% if r.initials %}<i class="b-av">{{ r.initials }}</i><b>{{ r.dri_first }}</b>{% endif %}</span>
+    {% set missing = r.latest_state in ('stale', 'pending') and r.latest_display == '-' %}
+    <div class="b-row{% if r.metric_type == 'status' %} status{% endif %}">
+      <span class="b-chip {{ r.latest_state }}">
+        {%- if missing %}{{ state_word[r.latest_state] }}
+        {%- elif r.metric_type == 'status' %}{{ state_word.get(r.latest_state, r.latest_display) }}
+        {%- else %}{{ r.latest_display }}{% if r.metric_type == 'numeric' and r.target_display != '-' %}<small>/ {{ r.target_display }}</small>{% endif %}{% endif %}</span>
+      <span class="b-name">{{ r.name }}{% if r.is_key %} <i class="star" role="img" aria-label="Key number">&#9733;</i>{% endif %}
+        {%- if r.red_streak >= 2 %} <em class="b-flag red">{{ r.red_streak }} weeks red</em>
+        {%- elif r.week_note == 'this week' %} <em class="b-flag">this week</em>{% endif %}</span>
+      {% if r.metric_type != 'status' %}
+      <span class="b-trend" aria-hidden="true">{% for sp in r.spark[-3:] %}<i class="{{ sp.state }}"></i>{% endfor %}</span>
+      {% endif %}
+      {% if not (status_sec and owners|length == 1) %}<span class="b-who">{{ r.dri_first }}</span>{% endif %}
     </div>
     {% endfor %}
     {% if sec.hidden %}
@@ -74,16 +87,3 @@
   </div>
   {% endfor %}
 </section>
-
-<footer class="b-foot">
-  {% if tv.actions %}
-  <span class="b-act-label">Act</span>
-  {% for a in tv.actions %}
-  <span class="b-act"><b class="{{ 'r' if a.kind == 'red' else 's' }}">{{ a.badge }}</b> {{ a.name }} &middot; {{ a.dri_name.split()[0] }} &middot; {{ a.next_step }}</span>
-  {% endfor %}
-  {% if tv.more_actions %}<span class="b-act more">+{{ tv.more_actions }} more</span>{% endif %}
-  {% else %}
-  <span class="b-act clear">All clear &middot; every metric updated, none red</span>
-  {% endif %}
-  <span class="b-legend"><i class="green"></i>on target <i class="yellow"></i>70-99% <i class="red"></i>below 70% <i class="stale"></i>no data</span>
-</footer>

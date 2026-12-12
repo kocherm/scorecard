@@ -1095,6 +1095,9 @@ body.login-page {
   --tvb-amber: #ECC94B;
   --tvb-red: #FC8181;
   --tvb-stale: rgba(148,163,178,0.32);
+  /* Opaque slate for "Not in yet" / "Late" chips: white words need a solid
+     ground to hold contrast, which the translucent stale tint does not give. */
+  --tvb-missing: #3A4658;
 }
 body.tvboard {
   /* Hairline grid at 1.5%: visible as texture from the couch, invisible up
@@ -1128,121 +1131,123 @@ body.tvboard .fab:hover, body.tvboard .fab:focus-visible { opacity: 1; }
 
 .board { height: 100vh; display: flex; flex-direction: column; gap: 1.4vh; padding: 2vh 2.2vw; }
 
-/* header */
-.b-head { flex: none; height: 4.5vh; display: flex; align-items: center; gap: 1.1vw; }
-.b-head .seam { width: 4px; height: 3.4vh; background: var(--accent); border-radius: 2px; }
-.b-head .wordmark { font-size: 2.7vh; font-weight: 600; color: #fff; letter-spacing: 0.05em; text-decoration: none; }
-.b-title { font-size: 2.3vh; color: var(--stale); }
+/* header: the week in words and labelled counts (the counts are the legend).
+   2.6vh (28px at 1080p) is the floor for any text someone must read from
+   across the room: names, flags, labels. */
+.b-head { flex: none; height: 5.6vh; display: flex; align-items: center; gap: 1.6vw; }
+.b-head .seam { width: 4px; height: 3.8vh; background: var(--accent); border-radius: 2px; }
+.b-head .wordmark { font-size: 2.6vh; font-weight: 600; color: #fff; text-decoration: none; }
+.b-title { margin: 0; font-size: 3.7vh; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.b-week { font-size: 2.6vh; color: var(--mist); white-space: nowrap; }
 .b-spacer { flex: 1; }
-.b-counts { display: inline-flex; gap: 1.6vw; margin-right: 1vw; font-variant-numeric: tabular-nums; }
-.b-counts .c { font-size: 3vh; font-weight: 600; display: inline-flex; align-items: center; gap: 0.45vw; }
-.b-counts .c::before { content: ""; width: 1.5vh; height: 1.5vh; border-radius: 999px; background: var(--tvb-stale); }
-.b-counts .c.green { color: var(--tvb-green); }
+.b-counts { display: inline-flex; gap: 1.5vw; font-size: 2.6vh; color: var(--pearl);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.b-counts .c { display: inline-flex; align-items: center; gap: 0.5vw; }
+.b-counts .c b { font-weight: 600; }
+.b-counts .c::before { content: ""; width: 2vh; height: 2vh; border-radius: 0.5vh; background: var(--tvb-stale); }
 .b-counts .c.green::before { background: var(--tvb-green); }
-.b-counts .c.yellow { color: var(--tvb-amber); }
 .b-counts .c.yellow::before { background: var(--tvb-amber); }
-.b-counts .c.red { color: var(--tvb-red); }
 .b-counts .c.red::before { background: var(--tvb-red); }
-.b-counts .c.stale { color: var(--stale); }
-.b-qweek { font-size: 3vh; font-weight: 600; color: var(--accent); letter-spacing: 0.04em; }
-.b-clock { font-size: 1.9vh; color: var(--stale); }
+.b-clock { font-size: 2.6vh; color: var(--stale); white-space: nowrap; }
+/* Screenshot mode: a whisper in the corner, never a banner on the wall. */
+.tv-shot-tag { position: fixed; left: 1vw; bottom: 0.8vh; z-index: 40; font-size: 1.4vh;
+  color: var(--stale); opacity: 0.7; letter-spacing: 0.04em; }
 
-/* goal band */
-.b-goal { flex: none; height: 15vh; display: flex; align-items: center; gap: 2.6vw;
+/* "Needs you": people first, the names large enough to read from the door. */
+.b-needs { flex: none; height: 10.2vh; display: flex; align-items: center; gap: 2.2vw;
+  padding: 0 1.7vw; border-radius: 1.3vh; background: rgba(255,255,255,0.06);
+  border: 1px solid rgba(255,255,255,0.14); overflow: hidden; }
+.bn-label { flex: none; font-size: 3.7vh; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.bn-person { flex: none; padding-left: 1.7vw; border-left: 2px solid rgba(255,255,255,0.18);
+  white-space: nowrap; }
+.bn-name { font-size: 3.5vh; font-weight: 600; line-height: 1.15; color: #fff; }
+.bn-line { font-size: 2.6vh; line-height: 1.2; color: var(--mist); white-space: nowrap; }
+.bn-person.more .bn-name { color: var(--mist); }
+.b-needs.clear { height: 7vh; }
+.b-needs.clear .bn-label { color: var(--tvb-green); }
+
+/* goal band: one number, one bar, one goal. The plan marker is unlabelled;
+   the "vs plan" pill says the gap in words. */
+.b-goal { flex: none; height: 11.1vh; display: flex; align-items: center; gap: 1.9vw;
   background: var(--tvb-panel); border: 1px solid var(--tvb-line);
-  border-radius: 1.6vh; padding: 0 1.8vw; }
-.bg-eyebrow { font-size: 1.8vh; letter-spacing: 0.11em; text-transform: uppercase;
-  color: var(--accent); font-weight: 500; white-space: nowrap; }
-.bg-big { font-size: min(8vh, 9vw); font-weight: 600; line-height: 1.02;
+  border-radius: 1.3vh; padding: 0 1.7vw; }
+.bg-numwrap { flex: none; }
+.bg-eyebrow { font-size: 2.6vh; font-weight: 600; color: var(--accent); white-space: nowrap; line-height: 1.2; }
+.bg-big { font-size: 5.9vh; font-weight: 600; line-height: 1.03;
   letter-spacing: -0.02em; color: #fff; font-variant-numeric: tabular-nums; }
-.bg-asof { font-size: 1.7vh; color: var(--stale); }
+.bg-asof { font-size: 2.6vh; color: var(--stale); }
 .bg-asof.warn { color: var(--tvb-amber); }
-.bg-trackwrap { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1vh; }
-.bg-meta { display: flex; align-items: center; gap: 1.6vw; }
-.bg-delta { font-size: 2.3vh; font-weight: 600; padding: 0.55vh 1vw; border-radius: 1vh;
-  color: var(--navy-deep); font-variant-numeric: tabular-nums; }
+.bg-track { position: relative; flex: 1; min-width: 0; height: 2.6vh;
+  background: rgba(255,255,255,0.12); border-radius: 1.3vh; }
+.bg-track .fill { position: absolute; top: 0; bottom: 0; left: 0;
+  background: var(--accent); border-radius: 1.3vh; }
+.bg-track .plan { position: absolute; top: -0.7vh; bottom: -0.7vh; width: 3px;
+  background: #fff; border-radius: 2px; }
+.bg-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 0.6vh; }
+.bg-goaltag { font-size: 3.3vh; color: var(--mist); white-space: nowrap; }
+.bg-goaltag b { color: #fff; font-weight: 600; }
+.bg-delta { font-size: 2.6vh; font-weight: 600; padding: 0.2vh 0.8vw; border-radius: 0.8vh;
+  color: var(--navy-deep); background: var(--mist); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .bg-delta.green { background: var(--tvb-green); }
 .bg-delta.yellow { background: var(--tvb-amber); }
 .bg-delta.red { background: var(--tvb-red); }
-.bg-goaltag { margin-left: auto; font-size: 2.1vh; color: var(--mist); white-space: nowrap; }
-.bg-goaltag b { color: #fff; font-weight: 600; }
-.bg-track { position: relative; height: 2.8vh; background: rgba(255,255,255,0.10);
-  border-radius: 1.4vh; margin-bottom: 2.6vh; }
-.bg-track .fill { position: absolute; top: 0; bottom: 0; left: 0;
-  background: linear-gradient(90deg, var(--accent), #F7934C); border-radius: 1.4vh; }
-.bg-track .pace { position: absolute; top: -0.7vh; bottom: -0.7vh; width: 3px;
-  background: #fff; border-radius: 2px; }
-.bg-track .tick { position: absolute; top: 0.5vh; bottom: 0.5vh; width: 2px;
-  background: rgba(255,255,255,0.35); }
-.bg-track .pace b, .bg-track .tick b { position: absolute; top: calc(100% + 0.9vh);
-  left: 50%; transform: translateX(-50%); font-size: 1.6vh; font-weight: 500;
-  color: var(--stale); white-space: nowrap; }
-.bg-track .pace b { color: var(--mist); }
 
-/* metric columns */
+/* metric columns. The row height is the columns' own height split by the
+   rows (cqh), so the strip and the goal band can come and go without a
+   hand-kept sum of every other block's height. */
 .b-cols { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr;
-  gap: 0 3vw; --rowh: calc((68.7vh - var(--secs) * 3.2vh) / var(--rows)); }
-.b-cols.tall { --rowh: calc((85.1vh - var(--secs) * 3.2vh) / var(--rows)); }
+  gap: 0 2.1vw; container-type: size;
+  --sech: 3.7vh; --rowh: calc((100cqh - var(--secs) * var(--sech)) / var(--rows)); }
 .b-cols.one { grid-template-columns: 1fr; max-width: 72vw; margin: 0 auto; width: 100%; }
 .b-col { min-width: 0; display: flex; flex-direction: column; }
-.b-sec { flex: none; height: 3.2vh; display: flex; align-items: flex-end;
-  font-size: 1.7vh; letter-spacing: 0.13em; text-transform: uppercase;
-  color: var(--stale); font-weight: 500; padding-bottom: 0.4vh; }
-.b-row { height: var(--rowh); display: flex; align-items: center; gap: 1.1vw;
-  border-bottom: 1px solid rgba(255,255,255,0.06); min-width: 0; }
+.b-sec { flex: none; height: var(--sech); display: flex; align-items: flex-end;
+  font-size: 2.6vh; letter-spacing: 0.03em; color: var(--stale); font-weight: 600;
+  padding-bottom: 0.3vh; white-space: nowrap; }
+.b-row { height: min(var(--rowh), 9vh); display: flex; align-items: center; gap: 1.1vw;
+  border-bottom: 1px solid rgba(255,255,255,0.08); min-width: 0; }
 .b-col > .b-row:last-child { border-bottom: none; }
 .b-chip { flex: none; display: inline-flex; align-items: baseline; justify-content: center;
-  gap: 0.45vw; min-width: 8.5vw; padding: 0.6vh 0.9vw; border-radius: 1.1vh;
-  font-size: min(calc(var(--rowh) * 0.40), 2.3vw); font-weight: 600;
+  gap: 0.4vw; min-width: 9.9vw; padding: 0.7vh 0.8vw; border-radius: 1vh; white-space: nowrap;
+  font-size: max(2.6vh, min(calc(var(--rowh) * 0.52), 3.7vh)); font-weight: 600; line-height: 1;
   letter-spacing: -0.01em; color: var(--navy-deep); font-variant-numeric: tabular-nums; }
-.b-chip small { font-size: 0.56em; font-weight: 500; opacity: 0.78; }
+.b-chip small { font-size: 2.6vh; font-weight: 500; opacity: 0.8; }
 .b-chip.green { background: var(--tvb-green); }
 .b-chip.yellow { background: var(--tvb-amber); }
 .b-chip.red { background: var(--tvb-red); }
-.b-chip.stale, .b-chip.na { background: var(--tvb-stale); color: var(--mist); }
+/* "Not in yet" / "Late" are words, so they sit at the text floor. */
+.b-chip.stale, .b-chip.pending, .b-chip.na { background: var(--tvb-missing); color: #fff; font-size: 2.6vh; }
 .b-chip.no-target { background: rgba(255,255,255,0.12); color: var(--pearl); }
-.b-chip.pending { background: transparent; border: 2px dashed rgba(255,255,255,0.28);
-  color: var(--stale); font-weight: 500; }
-.b-name { flex: 1; min-width: 0; font-size: min(calc(var(--rowh) * 0.29), 1.8vw);
-  font-weight: 500; color: var(--pearl); line-height: 1.16;
+.b-row.status .b-chip, .b-row.mini .b-chip { font-size: 2.6vh; min-width: 7.3vw; }
+.b-name { flex: 1; min-width: 0; font-size: max(2.6vh, min(calc(var(--rowh) * 0.36), 1.8vw));
+  font-weight: 500; color: #fff; line-height: 1.12;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.b-name .star { color: var(--accent); font-style: normal; font-size: 0.75em; }
+.b-name .star { color: var(--accent); font-style: normal; font-size: 0.85em; }
 .b-flag { display: inline-block; font-style: normal; white-space: nowrap;
-  font-size: 0.6em; font-weight: 500; color: var(--mist);
+  font-size: 2.6vh; font-weight: 500; color: var(--mist); line-height: 1.15;
   background: rgba(255,255,255,0.08); border-radius: 999px;
-  padding: 0.1em 0.8em; margin-left: 0.6em; vertical-align: 0.12em; }
+  padding: 0 0.6em; margin-left: 0.4em; }
 .b-flag.red { color: var(--navy-deep); background: var(--tvb-red); font-weight: 600; }
-.b-trend { flex: none; display: inline-flex; align-items: center; gap: 0.4vw; }
-.b-trend i { width: 1.6vh; height: 1.6vh; border-radius: 0.45vh; background: rgba(255,255,255,0.09); }
+.b-trend { flex: none; display: inline-flex; align-items: center; gap: 0.5vw; }
+.b-trend i { width: 2.4vh; height: 2.4vh; border-radius: 0.55vh; background: rgba(255,255,255,0.09); }
 .b-trend i.green { background: var(--tvb-green); }
 .b-trend i.yellow { background: var(--tvb-amber); }
 .b-trend i.red { background: var(--tvb-red); }
-.b-trend i.stale { background: var(--tvb-stale); }
-.b-trend i.now { background: transparent; border: 2px solid rgba(255,255,255,0.30); }
-.b-trend i.now.green { border-color: var(--tvb-green); background: rgba(72,187,120,0.28); }
-.b-trend i.now.yellow { border-color: var(--tvb-amber); background: rgba(236,201,75,0.28); }
-.b-trend i.now.red { border-color: var(--tvb-red); background: rgba(252,129,129,0.28); }
-.b-who { flex: none; width: 8.6vw; display: inline-flex; align-items: center; gap: 0.55vw; }
+.b-trend i.stale, .b-trend i.pending { background: var(--tvb-missing); }
+.b-who { flex: none; min-width: 5.7vw; font-size: 2.6vh; color: var(--mist); white-space: nowrap; }
 .b-av { width: 3.4vh; height: 3.4vh; border-radius: 999px; flex: none;
   background: rgba(255,255,255,0.12); border: 1px solid var(--tvb-line);
   color: #fff; font-style: normal; font-weight: 600; font-size: 1.4vh;
   letter-spacing: 0.05em; display: inline-flex; align-items: center; justify-content: center; }
-.b-who b { font-size: min(calc(var(--rowh) * 0.25), 1.5vw); font-weight: 500;
-  color: var(--mist); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .b-row.b-more { border-bottom: none; }
 .b-row.b-more .b-name { color: var(--stale); font-weight: 400; }
 /* A roster widened into sub-columns (grid._layout_board): same row height as
-   the list, so --rows still counts lines; everything horizontal scales by --k
-   because each tile gets 1/k of the column. */
-.b-grid { display: grid; grid-template-columns: repeat(var(--k), minmax(0, 1fr)); column-gap: 1.6vw; }
-.b-row.mini { gap: 0.6vw; }
-.b-row.mini .b-chip { min-width: 2.6vw; padding: 0.5vh 0.5vw;
-  font-size: min(calc(var(--rowh) * 0.36), calc(4.4vw / var(--k))); }
-.b-row.mini .b-name { font-size: min(calc(var(--rowh) * 0.29), calc(3.9vw / var(--k))); }
-.b-row.mini .b-trend { gap: 0.2vw; }
-.b-row.mini .b-trend i { width: 1.2vh; height: 1.2vh; border-radius: 0.35vh; }
-.b-row.mini .b-trend i.now { border-width: 1.5px; }
-.b-sec-who { margin-left: 0.6em; text-transform: none; letter-spacing: 0.02em; color: var(--mist); }
+   the list, so --rows still counts lines. A third sub-column is narrow, so
+   its chips drop to a letter (the template decides). */
+.b-grid { display: grid; grid-template-columns: repeat(var(--k), minmax(0, 1fr)); column-gap: 1vw; }
+.b-row.mini { gap: 0.8vw; }
+.b-grid[style*="--k:3"] .b-chip { min-width: 3vw; padding: 0.7vh 0.5vw; }
+.b-row.mini .b-name { -webkit-line-clamp: 2; }
+.b-sec-who { margin-left: 0.4em; letter-spacing: 0.02em; color: var(--stale); font-weight: 600; }
 
 /* "Clients" view: a tile wall sized by grid._roster_cols. Tile height is the
    panel split by --lines and everything inside scales from it, capped by the
@@ -1267,66 +1272,49 @@ body.tvboard .fab:hover, body.tvboard .fab:focus-visible { opacity: 1; }
 .vcl-meta { display: flex; align-items: center; gap: 0.8vw; min-width: 0;
   font-size: min(calc(var(--tileh) * 0.13), calc(var(--tilew) * 0.05)); color: var(--mist); }
 .vcl-meta b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.vcl-meta .b-flag { margin-left: 0; font-size: 0.9em; }
+.vcl-meta .b-flag { margin-left: 0; font-size: max(2.6vh, 0.9em); }
 .vcl-meta .b-trend { gap: 0.25vw; }
 .vcl-meta .b-trend i { width: 0.9em; height: 0.9em; border-radius: 0.25em; }
-
-/* footer: escalation line + legend */
-.b-foot { flex: none; height: 3.6vh; display: flex; align-items: center; gap: 1.8vw;
-  font-size: 1.9vh; color: var(--mist); min-width: 0; padding-right: 2.6vw; }
-.b-act-label { flex: none; font-size: 1.7vh; font-weight: 600; letter-spacing: 0.12em;
-  text-transform: uppercase; color: var(--accent); }
-.b-act { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.b-act b { font-weight: 600; }
-.b-act b.r { color: var(--tvb-red); }
-.b-act b.s { color: var(--stale); }
-.b-act.more { flex: none; color: var(--stale); }
-.b-act.clear { color: var(--tvb-green); }
-.b-legend { flex: none; margin-left: auto; display: inline-flex; align-items: center;
-  gap: 1.2vw; font-size: 1.6vh; color: var(--stale); }
-.b-legend i { width: 1.5vh; height: 1.5vh; border-radius: 0.4vh; display: inline-block;
-  margin-right: 0.35vw; vertical-align: -0.1vh; }
-.b-legend i.green { background: var(--tvb-green); }
-.b-legend i.yellow { background: var(--tvb-amber); }
-.b-legend i.red { background: var(--tvb-red); }
-.b-legend i.stale { background: var(--tvb-stale); }
 
 /* Switchable TV views. Both fill the space the board's header leaves and never
    scroll: --n (the item count) comes from the server, so the grid and the type
    scale off the same number and a busy week shrinks rather than overflows.
    Existing tokens only - no new colours enter the palette here. */
 .v-act, .v-key { flex: 1 1 auto; min-height: 0; display: grid; gap: 1.6vh 1.4vw;
-  padding: 1.6vh 2.2vw 2vh; align-content: stretch;
+  padding: 1.6vh 0 1vh; align-content: stretch;
   grid-template-columns: repeat(auto-fit, minmax(22vw, 1fr)); }
-/* Past four items a single row starves each card, so wrap to two. */
-.v-act { grid-template-rows: repeat(var(--rowcount, 1), 1fr); }
-.v-act[style*="--n:1"], .v-act[style*="--n:2"], .v-act[style*="--n:3"],
-.v-act[style*="--n:4"] { --rowcount: 1; }
+/* "Needs you": at most six cards, three across; the server sends --cols. */
+.v-act { grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); grid-auto-rows: 1fr; }
 
 /* Content is centred, not spread: these cards stretch to the full height the
    grid gives them, so pinning the step to the bottom left a dead band across
-   the middle of the screen. */
-.va-card { min-width: 0; display: flex; flex-direction: column; gap: 1.1vh;
-  justify-content: center;
+   the middle of the screen. The metric reads first, the owner second. */
+.va-card { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 1.2vh;
+  justify-content: center; overflow: hidden;
   padding: 2vh 1.6vw; border-radius: 1.4vh; background: var(--tvb-panel);
   border: 1px solid var(--tvb-line); border-left: 0.7vw solid var(--tvb-red); }
-.va-card.stale { border-left-color: var(--tvb-stale); }
+.va-card.stale { border-left-color: var(--tvb-missing); }
 .va-card.clear, .va-card.more { border-left-color: var(--tvb-green);
   align-items: flex-start; justify-content: center; }
 .va-card.more { border-left-color: var(--tvb-line); }
-.va-badge { font-size: 1.7vh; font-weight: 700; letter-spacing: 0.1em;
-  text-transform: uppercase; }
+.va-badge { font-size: 2.6vh; font-weight: 600; }
 .va-badge.r { color: var(--tvb-red); }
-.va-badge.s { color: var(--stale); }
-.va-name { margin: 0; font-size: clamp(2.4vh, 9vh - var(--n) * 0.7vh, 7vh);
-  font-weight: 600; line-height: 1.1; }
-.va-num { font-size: clamp(3vh, 20vh - var(--n) * 1.6vh, 16vh); font-weight: 700;
-  font-variant-numeric: tabular-nums; line-height: 1; }
-.va-num small { font-size: 0.34em; font-weight: 500; color: var(--stale);
-  margin-left: 0.5vw; }
-.va-step { font-size: clamp(1.7vh, 3.4vh - var(--n) * 0.15vh, 2.6vh);
-  color: var(--mist); line-height: 1.35; }
-.va-who { display: flex; align-items: center; gap: 0.6vw; font-size: 1.9vh; }
+.va-badge.s { color: var(--mist); }
+.va-name { margin: 0; font-size: clamp(3.7vh, 7.6vh - var(--n) * 0.7vh, 6vh);
+  font-weight: 600; line-height: 1.1; color: #fff;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.va-num { font-size: clamp(4.6vh, 14vh - var(--n) * 1.2vh, 11vh); font-weight: 700;
+  font-variant-numeric: tabular-nums; line-height: 1; color: var(--tvb-red); }
+.va-num small { font-size: 2.6vh; font-weight: 500; color: var(--mist);
+  margin-left: 0.8vw; }
+.va-who { font-size: clamp(3.3vh, 6vh - var(--n) * 0.35vh, 5vh); font-weight: 600;
+  color: #fff; line-height: 1.15; }
+.va-card.stale .va-who { font-size: 3vh; font-weight: 500; color: var(--mist); }
+.va-step { font-size: 2.8vh; color: var(--mist); line-height: 1.3; }
+.va-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column;
+  gap: 0.5vh; font-size: 2.6vh; color: var(--pearl); }
+.va-list li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.va-list li.more { color: var(--stale); }
 
 .v-key { grid-template-columns: repeat(auto-fit, minmax(20vw, 1fr)); }
 .vk-tile { min-width: 0; display: flex; flex-direction: column; gap: 0.6vh;
@@ -1340,17 +1328,15 @@ body.tvboard .fab:hover, body.tvboard .fab:focus-visible { opacity: 1; }
 .vk-num.yellow { color: var(--tvb-amber); }
 .vk-num.red { color: var(--tvb-red); }
 .vk-num.stale, .vk-num.pending { color: var(--stale); }
-.vk-target { font-size: clamp(1.6vh, 3.2vh - var(--n) * 0.12vh, 2.4vh);
-  color: var(--stale); }
+.vk-target { font-size: 2.6vh; color: var(--stale); }
 .vk-trend { display: flex; gap: 0.4vw; align-items: center; margin-top: 0.4vh; }
-.vk-trend i { width: 1.4vh; height: 1.4vh; border-radius: 999px;
+.vk-trend i { width: 2vh; height: 2vh; border-radius: 0.5vh;
   background: var(--tvb-stale); }
 .vk-trend i.green { background: var(--tvb-green); }
 .vk-trend i.yellow { background: var(--tvb-amber); }
 .vk-trend i.red { background: var(--tvb-red); }
 .vk-trend i.now { outline: 0.3vh solid var(--tvb-line); }
-.vk-who { display: flex; align-items: center; gap: 0.6vw; font-size: 1.8vh;
-  color: var(--mist); }
+.vk-who { font-size: 2.6vh; color: var(--mist); }
 
 /* CEO metrics view: the seven numbers as the story they tell. Three glass
    bands - growth engine across the top, unit economics and bottom line below -
@@ -1419,11 +1405,14 @@ body.tvboard .fab:hover, body.tvboard .fab:focus-visible { opacity: 1; }
 .vc-num.yellow { color: var(--tvb-amber); }
 .vc-num.red { color: var(--tvb-red); }
 .vc-num.stale, .vc-num.pending { color: var(--stale); }
-.vc-sub { margin-top: 0.9vh; font-size: 2vh; color: var(--stale); }
+.vc-sub { margin-top: 0.9vh; font-size: 2.2vh; color: var(--stale); }
+.vc-sub .b-flag { font-size: 2.2vh; }
 .vc-empty .vc-num { --cap: 4.2vh; font-weight: 600; }
+/* "Not in yet" / "Not asked for yet" are words: they wrap, never ellipsise. */
+.vc-num.vc-empty-num { font-size: 3.3vh; font-weight: 600; white-space: normal; letter-spacing: 0; }
 .vc-empty .vc-sub { font-size: 1.7vh; }
 .vc-foot { display: flex; align-items: center; justify-content: space-between; gap: 1vw; }
-.vc-who { display: flex; align-items: center; gap: 0.6vw; font-size: 1.8vh; color: var(--mist); }
+.vc-who { font-size: 2.6vh; color: var(--mist); }
 
 /* connectors between the funnel tiles: a rule with a chevron, the ratio on it */
 .vc-link { align-self: center; width: 7vw; display: flex; flex-direction: column;
@@ -1465,7 +1454,8 @@ body.tvboard .fab:hover, body.tvboard .fab:focus-visible { opacity: 1; }
 @media (max-width: 900px) {
   body.tvboard { overflow: auto; height: auto; }
   .board { height: auto; }
-  .b-cols, .b-cols.tall { --rowh: 7vh; grid-template-columns: 1fr; }
+  .b-cols { container-type: normal; --rowh: 7vh; grid-template-columns: 1fr; }
+  .b-needs { height: auto; flex-wrap: wrap; padding: 1.5vh 3vw; }
   .b-cols.one { max-width: none; }
   .b-goal { height: auto; flex-wrap: wrap; padding: 2vh 4vw; }
 }
@@ -1575,6 +1565,27 @@ dialog.about::backdrop { background: rgba(15,26,46,0.55); }
 .mx-oto summary { cursor: pointer; font-size: 13px; color: var(--ink-light); }
 .mx-oto h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em;
              color: var(--silver); margin: 12px 0 4px; }
+/* Add / Change is the first cell, an outlined pill a thumb can hit. */
+.mx-weeks td.mx-act { width: 1%; white-space: nowrap; padding-left: 0; }
+.mx-weeks a.mx-edit { display: inline-flex; align-items: center; justify-content: center;
+  min-width: 64px; min-height: 32px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--accent-line); color: var(--accent); font-size: 12.5px; }
+.mx-weeks a.mx-edit:hover { background: var(--accent-subtle); text-decoration: none; }
+/* Folds: the quarter picker and the change history are there, not in the way. */
+.mx-more { margin-top: 10px; }
+.mx-more summary, .mx-history > summary { cursor: pointer; color: var(--slate);
+  font-size: 13px; min-height: 32px; display: list-item; line-height: 32px; }
+.mx-weeks td.mx-wk b { white-space: nowrap; }
+.mx-more .mx-qpick { margin: 8px 0 0; flex-wrap: wrap; }
+.mx-history > summary h2 { display: inline; margin: 0; }
+.mx-history[open] > summary { margin-bottom: 10px; }
+.mx-log { list-style: none; margin: 10px 0 0; padding: 0; }
+.mx-log li { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline;
+  padding: 8px 0; border-top: 1px solid var(--ivory); font-size: 13px; }
+.mx-log .when { color: var(--silver); white-space: nowrap; min-width: 130px; }
+.mx-log .wk { white-space: nowrap; min-width: 110px; }
+.mx-log .chg { flex: 1; min-width: 120px; }
+.mx-log .by { color: var(--ink-light); }
 
 /* Metric names are the way in, everywhere they appear. */
 a.mname, a.ck-nm, .act-name a, .mx-weeks a { color: inherit; text-decoration: none; }
@@ -1918,14 +1929,27 @@ th.subtotal.first, td.subtotal.first { border-left: 1px solid var(--pearl); }
 .oto-facts .v.green { color: var(--green-deep); }
 .oto-facts .v.stale, .oto-facts .v.pending { color: var(--mist); }
 .oto-facts .s { display: block; font-size: 11px; color: var(--silver); }
-.oto-weeks { border-collapse: collapse; width: 100%; }
-.oto-weeks th {
-  font-size: 9.5px; font-weight: 500; color: var(--mist);
-  padding: 2px 4px; text-align: center; white-space: nowrap;
-}
-.oto-weeks th.now { color: var(--navy); font-weight: 600; }
-.oto-weeks td { padding: 3px 4px; text-align: center; }
-.oto-weeks td.tgt { font-size: 10.5px; color: var(--mist); }
+/* The weeks wrap instead of scrolling sideways: eight little columns of
+   date, number and goal, as many to a line as fit. */
+.oto-weeks { list-style: none; margin: 10px 0 6px; padding: 0;
+  display: flex; flex-wrap: wrap; gap: 8px 6px; }
+.oto-weeks li { display: flex; flex-direction: column; align-items: center; gap: 3px;
+  min-width: 64px; padding: 4px 2px; border-radius: 8px; }
+.oto-weeks li.now { background: var(--pearl); }
+.oto-weeks .d { font-size: 11px; font-weight: 500; color: var(--silver); white-space: nowrap; }
+.oto-weeks li.now .d { color: var(--navy); font-weight: 600; }
+.oto-weeks .tgt { font-size: 11px; color: var(--silver); white-space: nowrap; min-height: 1em; }
+.oto-line { margin: 0; font-size: 14px; color: var(--slate); line-height: 1.5; }
+.oto-line b.red { color: var(--red-deep); }
+.oto-line b.yellow { color: var(--amber-deep); }
+.oto-line b.green { color: var(--green-deep); }
+.oto-more { margin-top: 8px; }
+.oto-more summary { cursor: pointer; font-size: 13px; color: var(--slate); min-height: 32px;
+  display: list-item; line-height: 32px; }
+.oto-draftnote { margin: 8px 0 0; }
+/* The plain-words 403 page: no rail, so no rail's margin. */
+.page.denied { margin: 0 auto; max-width: 560px; padding: 64px 24px; }
+.page.denied .page-sub { margin-bottom: 20px; }
 .oto-actions { margin-top: 16px; display: flex; gap: 10px; }
 .oto-old { border-top: 1px solid var(--cloud); padding: 10px 0; }
 .oto-old summary { cursor: pointer; font-size: 12.5px; color: var(--slate); }
@@ -2007,7 +2031,6 @@ th.subtotal.first, td.subtotal.first { border-left: 1px solid var(--pearl); }
 .ceo-head { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
 .ceo-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 18px; }
 .ceo-actions .btn svg { width: 14px; height: 14px; vertical-align: -2px; margin-right: 4px; }
-.ceo-tvnote { margin: -8px 0 16px; }
 .ceo-split { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
 .ceo-band .section-head .chip { margin-left: auto; }
 .ceo-row { display: grid; align-items: stretch; }
@@ -2039,6 +2062,9 @@ th.subtotal.first, td.subtotal.first { border-left: 1px solid var(--pearl); }
   font-weight: 600; line-height: 1.1; color: var(--ink); white-space: nowrap;
   font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .hero .ceo-num { --cap: 38px; }
+/* "Not in yet" / "Not asked for yet" are words, not a figure to size up. */
+.ceo-num.ceo-empty-num { font-size: 17px; font-weight: 500; color: var(--silver);
+  white-space: normal; letter-spacing: 0; }
 .ceo-num.green { color: var(--green-deep); }
 .ceo-num.yellow { color: var(--amber-deep); }
 .ceo-num.red { color: var(--red-deep); }
@@ -2346,4 +2372,35 @@ dialog.ceo-dlg { width: 520px; }
 @media (max-width: 760px) {
   body.login-page { padding: 16px; }
   .login-card { width: 100%; max-width: 358px; padding: 28px 24px; }
+}
+
+/* === UX rework: D (TV, CEO page, metric page, 1-3-1) phone === */
+/* Touch first: a pencil or an Add/Change link is a 44px target wherever
+   there is no mouse to aim with. */
+@media (hover: none) {
+  .ceo-tile .mpen, .ceo-dlg .mpen { width: 44px; height: 44px; }
+  .mx-weeks a.mx-edit { min-height: 44px; min-width: 72px; font-size: 14px; }
+  .oto-more summary, .mx-more summary, .mx-history > summary { min-height: 44px; }
+}
+@media (max-width: 760px) {
+  /* /ceo: the TV button is a desk job. */
+  .ceo-showtv { display: none; }
+  /* The category dialog borrows the quick editor's .qe-* frame, which is a
+     bottom sheet here; it has no grip, so its head keeps its own top room. */
+  .ceo-dlg .qe-head { padding-top: 16px; }
+  .ceo-dlg .qe-foot .btn { min-height: 44px; }
+  /* /m/<id>: nothing scrolls sideways at 390. The week table drops its
+     padding, the facts go two by two, the change log stacks. */
+  .mx-facts { grid-template-columns: 1fr 1fr; }
+  .mx-esc .btn { margin-left: 0; }
+  .mx-wrap { overflow-x: visible; }
+  .mx-weeks { table-layout: auto; }
+  .mx-weeks th, .mx-weeks td { padding: 7px 5px; }
+  .mx-weeks th:last-child, .mx-weeks td:last-child { font-size: 12px; }
+  .mx-weeks td.mx-wk .mx-tag { display: block; margin-left: 0; }
+  .mx-log .when, .mx-log .wk { min-width: 0; }
+  .mx-qpick { margin-left: 0; }
+  /* 1-3-1: the boxes are the job; the weeks wrap under one line of evidence. */
+  .oto-weeks li { min-width: 56px; }
+  .oto-panel textarea, .oto-panel input[type=text] { font-size: 16px; }
 }

@@ -1,4 +1,4 @@
-{# "Key metrics": the starred rows only, at a size that reads from a desk away.
+{# "Key numbers": the starred rows only, at a size that reads from a desk away.
    Flattened out of tv.columns rather than re-queried - build_tv is the one
    path. Rotation skips this view when nothing is starred, so the empty case
    below only shows on a pinned ?view=key. #}
@@ -13,18 +13,18 @@
     <div class="vk-name">{{ r.name }}</div>
     <div class="vk-num {{ r.latest_state }}">{{ r.latest_display if r.latest_display != '-' else '&mdash;'|safe }}</div>
     <div class="vk-target">
-      {%- if r.metric_type == 'numeric' and r.target_display != '-' %}target {{ r.target_display }}
-      {%- elif r.week_note %}{{ r.week_note }}{% endif %}
-      {%- if r.red_streak >= 1 %} <em class="b-flag red">red wk {{ r.red_streak }}</em>
-      {%- elif r.latest_state == 'stale' %} <em class="b-flag">no data</em>{% endif %}
+      {%- if r.metric_type == 'numeric' and r.target_display != '-' %}goal {{ r.target_display }}{% endif %}
+      {%- if r.week_note == 'this week' %} &middot; this week{% endif %}
+      {%- if r.red_streak >= 2 %} <em class="b-flag red">{{ r.red_streak }} weeks red</em>
+      {%- elif r.latest_state == 'stale' and r.latest_display == '-' %} <em class="b-flag">Late</em>
+      {%- elif r.latest_state == 'pending' and r.latest_display == '-' %} <em class="b-flag">Not in yet</em>{% endif %}
     </div>
-    <div class="vk-trend">{% for sp in r.spark %}<i class="{{ sp.state }}"></i>{% endfor %}<i class="now {{ r.cur_state }}"></i></div>
-    <div class="vk-who">{% if r.initials %}<i class="b-av">{{ r.initials }}</i><b>{{ r.dri_first }}</b>{% endif %}</div>
+    <div class="vk-trend" aria-hidden="true">{% for sp in r.spark[-3:] %}<i class="{{ sp.state }}"></i>{% endfor %}</div>
+    <div class="vk-who">{{ r.dri_first }}</div>
   </article>
   {% else %}
   <article class="vk-tile">
-    <div class="vk-name">No key metrics</div>
-    <div class="vk-target">Star a metric in Admin &gt; Metrics to show it here.</div>
+    <div class="vk-name">No key numbers yet</div>
   </article>
   {% endfor %}
 </section>

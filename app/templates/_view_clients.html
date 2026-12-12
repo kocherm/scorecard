@@ -9,13 +9,13 @@
 <section class="v-clients" style="--cols:{{ cols }}; --lines:{{ lines }}">
   {% for r in tv.roster %}
   <article class="vcl-tile {{ r.latest_state }}">
-    <span class="b-chip {{ r.latest_state }}">{{ r.latest_display if r.latest_display != '-' else '&mdash;'|safe }}</span>
+    <span class="b-chip {{ r.latest_state }}">{{ {'green': 'G', 'yellow': 'Y', 'red': 'R'}.get(r.latest_state, r.latest_display if r.latest_display != '-' else '') }}{% if r.latest_state in ('stale', 'pending') %}&ndash;{% endif %}</span>
     <div class="vcl-body">
       <div class="vcl-name">{{ r.name }}</div>
       <div class="vcl-meta">
-        <span class="b-trend">{% for sp in r.spark %}<i class="{{ sp.state }}"></i>{% endfor %}<i class="now {{ r.cur_state }}"></i></span>
-        {%- if r.red_streak >= 1 %}<em class="b-flag red">red wk {{ r.red_streak }}</em>
-        {%- elif r.latest_state == 'stale' %}<em class="b-flag">no data</em>
+        {%- if r.red_streak >= 2 %}<em class="b-flag red">{{ r.red_streak }} weeks red</em>
+        {%- elif r.latest_state == 'stale' %}<em class="b-flag">Late</em>
+        {%- elif r.latest_state == 'pending' %}<em class="b-flag">Not in yet</em>
         {%- elif r.dri_first %}<b>{{ r.dri_first }}</b>{% endif %}
       </div>
     </div>
