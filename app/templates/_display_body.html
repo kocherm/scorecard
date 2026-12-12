@@ -1,22 +1,30 @@
 {# Dispatcher. `view` is chosen SERVER-side (main._tv_view) from the enabled
    set and the clock, so the TV holds no state and needs no input device -
    see weeks.rotation_pick. Every view renders from the same tv (TvVM); a view
-   is an arrangement of the one board, never a second query path. #}
+   is an arrangement of the one board, never a second query path.
+   The header names the week in words ("Last week (Nov 30)") and labels every
+   count, so the counts double as the colour legend. #}
 {% set s = tv.vm.summary %}
 {% set view = view|default('board') %}
+{% set last_week = 'Last week (' ~ tv.vm.last_closed.strftime('%b %-d') ~ ')' %}
 <header class="b-head">
   <span class="seam"></span>
-  <a class="wordmark" href="#" onclick="openAbout(event)" title="About Aprendio">APRENDIO</a>
-  <span class="b-title">{{ {'board': 'Company Scorecard', 'act': 'Act on this', 'key': 'Key metrics', 'ceo': 'CEO metrics', 'clients': 'Clients'}[view] }}</span>
+  <a class="wordmark" href="#" onclick="openAbout(event)" title="About Scorecard">Scorecard</a>
+  {% if view == 'board' %}
+  <h1 class="b-title">{{ last_week }}</h1>
+  {% else %}
+  <h1 class="b-title">{{ {'act': 'Needs you', 'key': 'Key numbers', 'ceo': 'CEO metrics', 'clients': 'Clients'}[view] }}</h1>
+  <span class="b-week">{{ last_week }}</span>
+  {% endif %}
   <span class="b-spacer"></span>
   <span class="b-counts">
-    <span class="c green">{{ s.green }}</span>
-    <span class="c yellow">{{ s.yellow }}</span>
-    <span class="c red">{{ s.red }}</span>
-    <span class="c stale">{{ s.stale }}</span>
+    <span class="c green"><b>{{ s.green }}</b> on goal</span>
+    <span class="c yellow"><b>{{ s.yellow }}</b> close</span>
+    <span class="c red"><b>{{ s.red }}</b> red</span>
+    {% if s.pending %}<span class="c stale"><b>{{ s.pending }}</b> not in yet</span>{% endif %}
+    {% if s.stale %}<span class="c stale"><b>{{ s.stale }}</b> late</span>{% endif %}
   </span>
-  <span class="b-qweek">{{ tv.vm.quarter_label }}</span>
-  <span class="b-clock">wk of {{ tv.vm.current_week.strftime('%b %-d') }} &middot; {{ rendered_at }}</span>
+  <span class="b-clock">{{ rendered_at }}</span>
 </header>
 
 {% if view == 'act' %}{% include "_view_act.html" %}
@@ -24,3 +32,4 @@
 {% elif view == 'ceo' %}{% include "_view_ceo.html" %}
 {% elif view == 'clients' %}{% include "_view_clients.html" %}
 {% else %}{% include "_view_board.html" %}{% endif %}
+{% if screenshot_on %}<span class="tv-shot-tag">Screenshot mode</span>{% endif %}
