@@ -1810,6 +1810,31 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 .met-quick label { margin: 0; font-size: 12px; font-weight: 600; color: var(--navy); }
 .met-quick input[type=text] { margin: 0; flex: 1 1 220px; max-width: 320px; }
 .met-quick select { margin: 0; width: auto; }
+.met-quick-msg { flex-basis: 100%; font-size: 12.5px; font-weight: 600; }
+.met-quick-msg.ok { color: var(--green-deep); }
+.met-quick-msg.err { color: var(--red-deep); }
+/* The message for the row you just changed, on that row. */
+.met-done { display: block; margin-top: 2px; font-size: 12px; font-weight: 600;
+  color: var(--green-deep); }
+.met-done a { color: var(--accent-hover); }
+.met-done-bar { margin: -6px 0 10px; font-size: 12.5px; font-weight: 600; color: var(--green-deep); }
+.met-undo {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px 14px; padding: 8px 12px; margin-bottom: 10px; font-size: 13px;
+  background: var(--ivory); border-radius: var(--radius-md); scroll-margin-top: 16px;
+}
+.met-undo form { margin: 0; }
+.met tr[id] { scroll-margin-top: 16px; }
+/* Edit one metric: the everyday fields first, set-once ones folded. */
+.met-edit { max-width: 560px; }
+.met-edit .me-check { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px;
+  font-weight: 400; color: var(--ink); font-size: 13px; }
+.met-edit .me-check input { width: auto; margin-top: 2px; }
+.me-more { margin-top: 16px; border-top: 1px solid var(--cloud); padding-top: 10px; }
+.me-more summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-light); }
+.me-btns { margin-top: 16px; display: flex; gap: 10px; }
+.me-archive { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--cloud); }
 .section-add { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--accent); text-decoration: none; }
 .section-add:hover { text-decoration: underline; }
 .met-arch-link { margin-left: auto; font-size: 12px; color: var(--accent); text-decoration: none; }
@@ -2224,6 +2249,13 @@ dialog.ceo-dlg { width: 520px; }
   .tg th { white-space: normal; }
   .tg td input { width: 76px; height: 40px; }
   .tg-qpick { flex-wrap: wrap; }
+  /* Metrics: name and owner are what a phone needs; type, writer and the
+     reorder arrows wait for a desk. */
+  .met .ord, .met .met-type, .met .met-writer { display: none; }
+  .met select.met-owner { min-width: 9em; }
+  .met td, .met th { padding: 7px 4px; }
+  /* Archive lives on the Edit page too; on a phone the row keeps just Edit. */
+  .met-actions form { display: none; }
   /* Settings: the index becomes a row of chips above the groups. */
   .set-layout { display: block; }
   .set-idx { position: static; max-width: none; flex-direction: row; flex-wrap: wrap;

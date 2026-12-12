@@ -1566,9 +1566,21 @@ def _metric_writers(con: sqlite3.Connection) -> dict[int, dict]:
 def admin_metrics(request: Request, show_archived: int = 0,
                   template: str = "", created: int = 0, skipped: int = 0,
                   added: str = "", dup: str = "", add: int = 0,
+                  done: str = "", m: int = 0, sec: int = 0,
                   user=Depends(require_admin),
                   con: sqlite3.Connection = Depends(db_dep)):
     writers = _metric_writers(con)
+    # "done" + "m": the message that sits ON the row you just changed. Every
+    # move, star, archive and save used to reload at the top of a long page.
+    done_row = None
+    if done in METRIC_DONE and m:
+        row = con.execute("SELECT id, name, section_id, metric_type FROM metrics "
+                          "WHERE id = ?", (m,)).fetchone()
+        if row:
+            done_row = {"id": row["id"], "name": row["name"], "kind": done,
+                        "section_id": row["section_id"],
+                        "numeric": row["metric_type"] == "numeric",
+                        "text": METRIC_DONE[done]}
     sections, archived_total = [], 0
     for s in con.execute("SELECT * FROM sections ORDER BY sort_order, id"):
         rows = con.execute(
@@ -1595,7 +1607,26 @@ def admin_metrics(request: Request, show_archived: int = 0,
                   ceo_slots=ceom.SLOTS,
                   ceo_installed=(template == "ceo"),
                   ceo_created=created, ceo_skipped=skipped,
-                  added=added, dup=dup, add_section=add)
+                  added=added, dup=dup, add_section=add, done=done_row,
+                  sec_done=(done if done in SECTION_DONE and sec else ""),
+                  sec_done_id=sec, section_done_text=SECTION_DONE.get(done, ""))
+
+
+# What the row says after each action. Plain words, by the row.
+METRIC_DONE = {
+    "up": "Moved up.", "down": "Moved down.",
+    "starred": "Starred. It is a key number now.", "unstarred": "Not a key number now.",
+    "saved": "Saved.", "archived": "Archived. Its history is kept.",
+    "restored": "Back on the board.",
+    "added": "Added.",
+}
+SECTION_DONE = {"shown": "Section is on the board again.",
+                "hidden": "Section hidden. It is off the board, My numbers and reminders."}
+
+
+def _metric_back(metric_id: int, done: str) -> RedirectResponse:
+    return RedirectResponse(f"/admin/metrics?done={done}&m={metric_id}#met-{metric_id}",
+                            status_code=303)
 
 
 @app.post("/admin/metrics/templates/ceo")
@@ -1640,15 +1671,15 @@ def move_metric(metric_id: int, dir: str = Form(...), user=Depends(require_admin
         ids[i], ids[j] = ids[j], ids[i]
         for pos, mid in enumerate(ids):
             con.execute("UPDATE metrics SET sort_order = ? WHERE id = ?", (pos, mid))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    return _metric_back(metric_id, "up" if dir == "up" else "down")
 
 
 @app.post("/admin/metrics/{metric_id}/key")
 def toggle_key_metric(metric_id: int, user=Depends(require_admin),
                       con: sqlite3.Connection = Depends(db_dep)):
-    _metric_or_404(con, metric_id)
+    m = _metric_or_404(con, metric_id)
     con.execute("UPDATE metrics SET is_key = 1 - is_key WHERE id = ?", (metric_id,))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    return _metric_back(metric_id, "unstarred" if m["is_key"] else "starred")
 
 
 def _is_local_path(target: str) -> bool:
@@ -1694,7 +1725,12 @@ def add_section(name: str = Form(...), icon: str = Form("chart"),
 def toggle_section(section_id: int, user=Depends(require_admin),
                    con: sqlite3.Connection = Depends(db_dep)):
     con.execute("UPDATE sections SET is_enabled = 1 - is_enabled WHERE id = ?", (section_id,))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    row = con.execute("SELECT is_enabled FROM sections WHERE id = ?", (section_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404)
+    done = "shown" if row["is_enabled"] else "hidden"
+    return RedirectResponse(f"/admin/metrics?done={done}&sec={section_id}#sec-{section_id}",
+                            status_code=303)
 
 
 @app.post("/admin/metrics")
@@ -1713,13 +1749,16 @@ def add_metric(section_id: int = Form(...), name: str = Form(...),
     if not name:
         return back()
     try:
-        admin_ops.create_metric(
+        new_id = admin_ops.create_metric(
             con, section_id, name, metric_type, rollup, direction, unit or None,
             int(dri_user_id) if dri_user_id else None,
             wk.current_week(datetime.now(timezone.utc)))
     except admin_ops.Conflict:
         return back(f"dup={quote_plus(name)}")
-    return back(f"added={quote_plus(name)}")
+    if again:
+        return back(f"added={quote_plus(name)}")
+    # The New-metric form: land ON the new row, which says what to do next.
+    return _metric_back(new_id, "added")
 
 
 @app.get("/admin/metrics/{metric_id}", response_class=HTMLResponse)
@@ -1777,21 +1816,24 @@ def edit_metric(request: Request, metric_id: int, section_id: int = Form(...),
                       flash=str(e), flash_kind="err")
         resp.status_code = 409
         return resp
-    return RedirectResponse("/admin/metrics", status_code=303)
+    return _metric_back(metric_id, "saved")
 
 
 @app.post("/admin/metrics/{metric_id}/archive")
 def archive_metric(metric_id: int, user=Depends(require_admin),
                    con: sqlite3.Connection = Depends(db_dep)):
+    _metric_or_404(con, metric_id)
     con.execute("UPDATE metrics SET archived_at = datetime('now') WHERE id = ?", (metric_id,))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    # The row stays on the page as "Archived. Undo" until you leave.
+    return _metric_back(metric_id, "archived")
 
 
 @app.post("/admin/metrics/{metric_id}/unarchive")
 def unarchive_metric(metric_id: int, user=Depends(require_admin),
                      con: sqlite3.Connection = Depends(db_dep)):
+    _metric_or_404(con, metric_id)
     con.execute("UPDATE metrics SET archived_at = NULL WHERE id = ?", (metric_id,))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    return _metric_back(metric_id, "restored")
 
 
 # ---------------- targets

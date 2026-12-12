@@ -4,52 +4,68 @@
 <div class="page-head">
   <div class="eyebrow">Admin &middot; {{ section['name'] }}</div>
   <h1>{{ m['name'] }}</h1>
+  <p class="page-sub"><a href="/admin/targets#tg-{{ m['id'] }}">Goals for this metric &rarr;</a></p>
 </div>
-<div class="panel" style="max-width:560px">
+<div class="panel met-edit">
   <form method="post">
-    <label>Name</label><input type="text" name="name" value="{{ m['name'] }}" required>
-    <label>Section</label>
-    <select name="section_id">
+    <label for="me-name">Name</label>
+    <input type="text" id="me-name" name="name" value="{{ m['name'] }}" required>
+    <label for="me-sec">Section</label>
+    <select name="section_id" id="me-sec">
       {% for s in sections %}<option value="{{ s['id'] }}" {% if s['id'] == m['section_id'] %}selected{% endif %}>{{ s['name'] }}</option>{% endfor %}
     </select>
-    <label>Type</label>
-    <select name="metric_type">
-      <option value="numeric" {% if m['metric_type'] == 'numeric' %}selected{% endif %}>numeric</option>
-      <option value="binary" {% if m['metric_type'] == 'binary' %}selected{% endif %}>binary</option>
-      <option value="status" {% if m['metric_type'] == 'status' %}selected{% endif %}>status (R/Y/G)</option>
-    </select>
-    <label>Rollup (numeric only)</label>
-    <select name="rollup">
-      <option value="sum" {% if m['rollup'] == 'sum' %}selected{% endif %}>sum</option>
-      <option value="average" {% if m['rollup'] == 'average' %}selected{% endif %}>average</option>
-    </select>
-    <label>Unit</label><input type="text" name="unit" value="{{ m['unit'] or '' }}">
-    <label>Direction</label>
-    <select name="direction">
-      <option value="up" {% if m['direction'] == 'up' %}selected{% endif %}>higher is better</option>
-      <option value="down" {% if m['direction'] == 'down' %}selected{% endif %}>lower is better</option>
-    </select>
-    <label>DRI</label>
-    <select name="dri_user_id">
-      <option value="">-</option>
+    <label for="me-owner">Owner</label>
+    <select name="dri_user_id" id="me-owner">
+      <option value="">no owner</option>
       {% for u in users %}<option value="{{ u['id'] }}" {% if u['id'] == m['dri_user_id'] %}selected{% endif %}>{{ u['display_name'] }}</option>{% endfor %}
     </select>
-    <label>Start week (a Monday; earlier weeks show as n/a)</label>
-    <input type="date" name="start_week" value="{{ m['start_week'] }}">
-    <label>Sort order</label>
-    <input type="number" name="sort_order" value="{{ m['sort_order'] }}">
-    <label style="display:flex; align-items:center; gap:8px; margin-top:14px">
-      <input type="checkbox" name="is_key" value="1" {% if m['is_key'] %}checked{% endif %} style="width:auto">
-      Key metric (leading indicator: bolded and starred on the scorecard)
+    <label class="me-check">
+      <input type="checkbox" name="is_key" value="1" {% if m['is_key'] %}checked{% endif %}>
+      Key number (starred on the board, and on the TV&rsquo;s Key view)
     </label>
-    <label style="display:flex; align-items:center; gap:8px; margin-top:8px">
-      <input type="checkbox" name="hide_on_tv" value="1" {% if m['hide_on_tv'] %}checked{% endif %} style="width:auto">
-      Hide on TV (e.g. a client on maintenance) - stays on the board, in check-ins and in totals
+    <label class="me-check">
+      <input type="checkbox" name="hide_on_tv" value="1" {% if m['hide_on_tv'] %}checked{% endif %}>
+      Hide on TV (a client on maintenance, say). It stays on the board, in My numbers and in totals.
     </label>
-    <div style="margin-top:16px; display:flex; gap:10px">
+
+    {# Set once when the metric is made; folded so the everyday fields lead. #}
+    <details class="me-more"{% if flash %} open{% endif %}>
+      <summary>More settings</summary>
+      <label for="me-type">Type</label>
+      <select name="metric_type" id="me-type">
+        <option value="numeric" {% if m['metric_type'] == 'numeric' %}selected{% endif %}>A number</option>
+        <option value="binary" {% if m['metric_type'] == 'binary' %}selected{% endif %}>Yes or no</option>
+        <option value="status" {% if m['metric_type'] == 'status' %}selected{% endif %}>Green / Yellow / Red</option>
+      </select>
+      <label for="me-rollup">Adds up how (numbers only)</label>
+      <select name="rollup" id="me-rollup">
+        <option value="sum" {% if m['rollup'] == 'sum' %}selected{% endif %}>Sum the weeks (calls, sales)</option>
+        <option value="average" {% if m['rollup'] == 'average' %}selected{% endif %}>Average the weeks (MRR, a rate)</option>
+      </select>
+      <label for="me-unit">Unit</label>
+      <input type="text" id="me-unit" name="unit" value="{{ m['unit'] or '' }}" placeholder="$ or %">
+      <label for="me-dir">Direction</label>
+      <select name="direction" id="me-dir">
+        <option value="up" {% if m['direction'] == 'up' %}selected{% endif %}>Higher is better</option>
+        <option value="down" {% if m['direction'] == 'down' %}selected{% endif %}>Lower is better</option>
+      </select>
+      <label for="me-start">Start week (a Monday; earlier weeks show as n/a)</label>
+      <input type="date" id="me-start" name="start_week" value="{{ m['start_week'] }}">
+    </details>
+    {# Order is set with the arrows on the Metrics list; carried so a save
+       does not reset it. #}
+    <input type="hidden" name="sort_order" value="{{ m['sort_order'] }}">
+    <div class="me-btns">
       <button class="btn" type="submit">Save</button>
-      <a class="btn secondary" href="/admin/metrics">Cancel</a>
+      <a class="btn secondary" href="/admin/metrics#met-{{ m['id'] }}">Cancel</a>
     </div>
   </form>
+  {% if m['id'] and not m['archived_at'] %}
+  <form method="post" action="/admin/metrics/{{ m['id'] }}/archive" class="me-archive">
+    <button class="btn danger sm" data-confirm="Archive {{ m['name'] }}? Its history is kept."
+            onclick="return confirm(this.dataset.confirm)">Archive this metric</button>
+    <span class="note">It leaves the board. Its history is kept, and you can undo it.</span>
+  </form>
+  {% endif %}
 </div>
 {% endblock %}
