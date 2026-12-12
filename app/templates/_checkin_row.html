@@ -1,25 +1,33 @@
-{# One metric's check-in row. Re-rendered whole after each save (htmx), which
-   is why the header counter rides along as an out-of-band swap below. #}
+{# My numbers rows and the pieces a save re-renders. A row is re-rendered whole
+   after each save (htmx); the header, the links under the list and the nav
+   badge ride along as out-of-band swaps (main.checkin_save). #}
+{% from "_icons.html" import icon %}
 
-{% macro ck_entry(row, cell, autofocus=false) %}
-{% if row.metric_type == 'status' %}
-<div class="ck-choice" role="group" aria-label="{{ row.name }}, week of {{ cell.week.strftime('%b %-d') }}">
-  {% for v, cls, label in [('G','g','G'), ('Y','y','Y'), ('R','r','R')] %}
-  <button class="ck-opt {{ cls }} {{ 'sel' if cell.raw == v }}"
+{% macro tick() -%}
+<svg class="ck-tick" role="img" aria-label="Saved" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>
+{%- endmacro %}
+
+{% macro err_line(dom, err) -%}
+<p class="ck-err" id="{{ dom }}-err"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/></svg>{{ err }}</p>
+{%- endmacro %}
+
+
+{# One week's box (or Green / Yellow / Red buttons) for one metric. `dom` is
+   the id of the row it re-renders; view='catchup' asks the server for the
+   catch-up row shape back. A bad value comes back in `typed`, still in the
+   box, with `err` under it - nothing was saved. #}
+{% macro ck_entry(row, cell, dom, err=none, typed=none, view='') %}
+{% set label = row.name ~ ', week of ' ~ cell.week.strftime('%b %-d') %}
+{% if row.metric_type in ('status', 'binary') %}
+{% set opts = [('G','g','Green'), ('Y','y','Yellow'), ('R','r','Red')] if row.metric_type == 'status'
+              else [(1,'g','Yes'), (0,'r','No')] %}
+<div class="ck-choice" role="group" aria-label="{{ label }}">
+  {% for v, cls, text in opts %}
+  <button type="button" class="ck-opt {{ cls }} {{ 'sel' if cell.raw == v }}"
           hx-post="/checkin/{{ row.metric_id }}/{{ cell.week.isoformat() }}"
-          hx-vals='{"value": "{{ v }}"}'
-          hx-target="#ck-{{ row.metric_id }}" hx-swap="outerHTML"
-          aria-pressed="{{ 'true' if cell.raw == v else 'false' }}">{{ label }}</button>
-  {% endfor %}
-</div>
-{% elif row.metric_type == 'binary' %}
-<div class="ck-choice" role="group" aria-label="{{ row.name }}, week of {{ cell.week.strftime('%b %-d') }}">
-  {% for v, cls, label in [(1,'g','Yes'), (0,'r','No')] %}
-  <button class="ck-opt {{ cls }} {{ 'sel' if cell.raw == v }}"
-          hx-post="/checkin/{{ row.metric_id }}/{{ cell.week.isoformat() }}"
-          hx-vals='{"value": "{{ v }}"}'
-          hx-target="#ck-{{ row.metric_id }}" hx-swap="outerHTML"
-          aria-pressed="{{ 'true' if cell.raw == v else 'false' }}">{{ label }}</button>
+          hx-vals='{"value": "{{ v }}"{% if view %}, "view": "{{ view }}"{% endif %}}'
+          hx-target="#{{ dom }}" hx-swap="outerHTML"
+          aria-pressed="{{ 'true' if cell.raw == v else 'false' }}">{{ text }}</button>
   {% endfor %}
 </div>
 {% else %}
@@ -29,27 +37,41 @@
    otherwise follow, since htmx is not intercepting the submit. #}
 <form class="ck-entry" onsubmit="return false"
       hx-post="/checkin/{{ row.metric_id }}/{{ cell.week.isoformat() }}"
-      hx-trigger="change" hx-target="#ck-{{ row.metric_id }}" hx-swap="outerHTML">
-  <input type="text" inputmode="decimal" name="value" class="ck-num"
-         data-ck-input value="{{ cell.display }}"
-         placeholder="{{ '&ndash;'|safe }}" autocomplete="off"
-         {% if autofocus %}data-ck-first{% endif %}
-         aria-label="{{ row.name }}, week of {{ cell.week.strftime('%b %-d') }}">
+      hx-trigger="change" hx-target="#{{ dom }}" hx-swap="outerHTML">
+  {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
+  <input type="text" inputmode="decimal" name="value" id="{{ dom }}-in"
+         class="ck-num {{ 'is-bad' if err }}" data-ck-input
+         value="{{ typed if typed is not none else cell.display }}"
+         autocomplete="off" aria-label="{{ label }}"
+         {% if err %}aria-invalid="true" aria-describedby="{{ dom }}-err"{% endif %}>
 </form>
 {% endif %}
 {% endmacro %}
 
 
-{% macro checkin_row(item, vm) %}
+{# The weekly row. summary=true is the finished week read back: the answer,
+   its colour in words, and a Change button that opens the box in place. #}
+{% macro checkin_row(item, err=none, typed=none, summary=false) %}
 {% set row = item.row %}
 {% set cell = item.sel %}
-<div class="ck-row {{ 'is-missing' if item.missing }} {{ 'is-done' if cell and cell.raw is not none }}"
-     id="ck-{{ row.metric_id }}">
+{% set dom = 'ck-' ~ row.metric_id %}
+{% set has_value = cell and cell.raw is not none %}
+{% set show_sum = summary and has_value %}
+<div class="ck-row {{ 'is-missing' if item.missing and not err }} {{ 'is-done' if has_value and not err }}
+            {{- ' is-choice' if row.metric_type in ('status', 'binary') }}{{ ' has-err' if err }}{{ ' is-summary' if show_sum }}"
+     id="{{ dom }}">
   <div class="ck-metric">
-    <span class="dot {{ row.last_state }}" aria-hidden="true"></span>
-    <a class="ck-nm" href="/m/{{ row.metric_id }}">{{ row.name }}</a>
-    {% if row.is_key %}<span class="keymark" title="Leading indicator">&#9733;</span>{% endif %}
-    {% if row.red_streak >= 1 %}<span class="ck-streak">red wk {{ row.red_streak }}</span>{% endif %}
+    {% if row.metric_type == 'numeric' and cell and cell.editable %}
+    <label class="ck-nm" for="{{ dom }}-in">{{ row.name }}</label>
+    {% else %}
+    <span class="ck-nm">{{ row.name }}</span>
+    {% endif %}
+    {% if item.context or row.red_streak >= 2 %}
+    <div class="ck-sub">
+      {%- if item.context %}<span>{{ item.context }}</span>{% endif %}
+      {%- if row.red_streak >= 2 %}<span class="ck-streak">Red {{ row.red_streak }} weeks in a row</span>{% endif -%}
+    </div>
+    {% endif %}
   </div>
 
   <span class="spark ck-sparkline" aria-hidden="true">
@@ -59,41 +81,117 @@
     {% endfor %}
   </span>
 
-  {# The number they entered last week, right where they are typing this one:
-     context for a numeric metric, and for a point-in-time one (MRR) it is
-     usually the answer. Falls back to the target when there is no last week.
-     Unlabelled on purpose - the column heading says it once. #}
-  <div class="ck-ctx">
-    {%- if item.prev and item.prev.display %}<b>{{ item.prev.display }}</b>
-    {%- elif row.target_display != '-' %}<b>{{ row.target_display }}</b>
-    {%- endif %}
-  </div>
-
   <div class="ck-input">
     {% if cell and cell.editable %}
-      {{ ck_entry(row, cell) }}
+      {{ ck_entry(row, cell, dom, err, typed) }}
     {% elif cell %}
-      <span class="ck-na" title="Not applicable this week">&mdash;</span>
+      <span class="ck-na" title="Not counted this week">&mdash;</span>
     {% endif %}
   </div>
 
-  <div class="ck-mark">
-    {%- if cell and cell.raw is not none %}<span class="ck-tick" title="Saved">&#10003;</span>{% endif %}
+  <div class="ck-mark">{% if has_value and not err %}{{ tick() }}{% endif %}</div>
+
+  {% if show_sum %}
+  {% set word = {'green': 'Green', 'yellow': 'Yellow', 'red': 'Red'}.get(cell.state.value) %}
+  <div class="ck-sum">
+    {% if row.metric_type == 'numeric' %}<b class="ck-val">{{ cell.display }}</b>{% endif %}
+    {% if word %}<span class="vchip {{ cell.state.value }}">{{ word }}</span>
+    {% elif row.metric_type == 'binary' %}<b class="ck-val">{{ cell.display }}</b>{% endif %}
+    {% if cell.editable %}
+    <button type="button" class="ck-change" data-ck-change
+            aria-label="Change {{ row.name }}">{{ icon('pencil') }}</button>
+    {% endif %}
   </div>
+  {% endif %}
+
+  {% if err %}{{ err_line(dom, err) }}{% endif %}
 </div>
 {% endmacro %}
 
 
-{# The counter is the only thing outside a row that a single save changes. #}
-{% macro progress_oob(prog) %}
-<div id="ck-progress" class="ck-progress" hx-swap-oob="true">
-  <div class="ck-count">
-    <b>{{ prog.entered }}</b> of {{ prog.total }} entered
+{# Catch-up: one empty box per row, "Name · Week of Nov 23 [ ]". It saves on
+   its own, like /checkin, and stays in the list once filled so nothing jumps
+   under the person's thumb. #}
+{% macro cu_row(item, cell, err=none, typed=none) %}
+{% set row = item.row %}
+{% set dom = 'cu-' ~ row.metric_id ~ '-' ~ cell.week.isoformat() %}
+{% set has_value = cell.raw is not none %}
+<div class="ck-row cu-row {{ 'is-done' if has_value and not err }}
+            {{- ' is-choice' if row.metric_type in ('status', 'binary') }}{{ ' has-err' if err }}"
+     id="{{ dom }}">
+  <div class="ck-metric">
+    {% if row.metric_type == 'numeric' %}<label class="ck-nm" for="{{ dom }}-in">{% else %}<span class="ck-nm">{% endif %}
+      {{- row.name }} <span class="cu-wk">&middot; Week of {{ cell.week.strftime('%b %-d') }}</span>
+    {%- if row.metric_type == 'numeric' %}</label>{% else %}</span>{% endif %}
   </div>
-  <div class="ck-bar" role="progressbar" aria-valuenow="{{ prog.entered }}"
-       aria-valuemin="0" aria-valuemax="{{ prog.total }}"
-       aria-label="Numbers entered this week">
-    <i style="width:{{ (100 * prog.entered / prog.total) | round | int if prog.total else 0 }}%"></i>
-  </div>
+  <div class="ck-input">{{ ck_entry(row, cell, dom, err, typed, 'catchup') }}</div>
+  <div class="ck-mark">{% if has_value and not err %}{{ tick() }}{% endif %}</div>
+  {% if err %}{{ err_line(dom, err) }}{% endif %}
 </div>
 {% endmacro %}
+
+
+{# Above the list: the week tabs and the counter while numbers are still
+   owed, or the "you're done" card once the due week is whole. Rendered into
+   #ck-top on the page and out of band after every save. #}
+{% macro ck_top(c) %}
+{% set due = c.due_week.strftime('%b %-d') %}
+{% set n = c.prog.total %}
+{% if c.done %}
+<div class="ck-done" role="status">
+  <div class="ck-done-line">
+    <span class="ck-done-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg></span>
+    <h2>{{ "It's in." if n == 1 else 'All ' ~ n ~ ' in.' }} You&rsquo;re done for {{ due }}.</h2>
+  </div>
+  <a class="btn ck-board" href="/">See the board</a>
+</div>
+{% else %}
+{# Two tabs, not two fields on every row: the week is one decision, taken
+   once. The due week is the main one and keeps saying so until it is whole;
+   the week still running is offered, quietly, beside it. #}
+<div class="ck-weeks" role="tablist" aria-label="Which week">
+  <a role="tab" aria-selected="{{ 'false' if c.is_early else 'true' }}"
+     class="ck-tab-due {{ '' if c.is_early else 'on' }}" href="/checkin">
+    {{- 'Done' if c.due_done else 'Due' }}: week of {{ due -}}
+  </a>
+  <a role="tab" aria-selected="{{ 'true' if c.is_early else 'false' }}"
+     class="ck-tab-now {{ 'on' if c.is_early else '' }}"
+     href="/checkin?week={{ c.vm.current_week.isoformat() }}">This week <span>(not over yet)</span></a>
+</div>
+{% if c.is_early and not c.due_done %}
+<a class="ck-first" href="/checkin">{{ due }} still needs {{ c.prog.due_missing }} number{{ '' if c.prog.due_missing == 1 else 's' }}. Do those first &rarr;</a>
+{% endif %}
+{% if n %}
+<div class="ck-progress">
+  <div class="ck-count"><b>{{ c.prog.entered }}</b> of {{ n }} in</div>
+  <div class="ck-bar" role="progressbar" aria-valuenow="{{ c.prog.entered }}"
+       aria-valuemin="0" aria-valuemax="{{ n }}"
+       aria-label="{{ c.prog.entered }} of {{ n }} in">
+    <i style="width:{{ (100 * c.prog.entered / n) | round | int }}%"></i>
+  </div>
+</div>
+{% endif %}
+{% endif %}
+{% endmacro %}
+
+
+{# Under the list: older weeks still owed, and - once the due week is done -
+   the way to the week that is still running. #}
+{% macro ck_links(c) %}
+{% set g = c.prog.gaps %}
+{% if g %}
+<a class="ck-gaps" href="/checkin/catch-up">{{ g }} older number{{ ' is' if g == 1 else 's are' }} late. Add {{ 'it' if g == 1 else 'them' }} &rarr;</a>
+{% endif %}
+{% if c.done %}
+<a class="ck-early" href="/checkin?week={{ c.vm.current_week.isoformat() }}">This week (not over yet): add early &rarr;</a>
+{% endif %}
+{% endmacro %}
+
+
+{# The My numbers count in the nav. Contract with base.html (workstream C):
+   the nav renders this element ALWAYS, empty and hidden at zero, with this
+   id, so a save can replace it out of band. #}
+{% macro nav_badge(n, oob=false) -%}
+<span id="nav-badge-mynumbers" class="nav-badge"{% if oob %} hx-swap-oob="true"{% endif %}
+      {%- if not n %} hidden{% endif %}>{{ n if n else '' }}</span>
+{%- endmacro %}
