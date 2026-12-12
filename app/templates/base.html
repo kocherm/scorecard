@@ -22,40 +22,81 @@
 ] %}
 {% set admin_pages_keys = (admin_pages | map(attribute=0) | list) + ['activity', 'tokens'] %}
 {% block chrome %}
+{% from "_nav_badge.html" import mynumbers_badge %}
+{% set is_admin = user and user['role'] == 'admin' %}
+{% set show_ceo = user and nav_can_see_ceo(user) %}
+{# Grouped by how often a person needs it. On a computer this is a left rail
+   with words; under 760px the same nav becomes a bottom tab bar - Board, My
+   numbers, More - and everything else moves into the More sheet. One nav, not
+   two, so the My numbers badge exists once and can be swapped by id. #}
 <aside class="sidenav">
-  <a class="logo" href="#" onclick="openAbout(event)" title="About Aprendio"><img src="/static/logo-dark.svg" alt="Aprendio" width="32" height="32"><span>Scorecard</span></a>
-  {# Grouped by how often a person actually needs it, not by the route table.
-     Two destinations are weekly and shared by everyone; the seven admin screens
-     are quarterly and belong to one person, so they fold behind a single entry
-     with their own second-level nav. Nine unlabelled glyphs was a memory test. #}
-  <nav>
+  <a class="logo" href="/" aria-label="Scorecard: go to the board"><img src="/static/logo-dark.svg" alt="" width="32" height="32"><span>Scorecard</span></a>
+  <nav aria-label="Main">
     <div class="nav-group">This week</div>
-    <a href="/" class="nav-item {% if active == 'grid' %}active{% endif %}">
+    <a href="/" class="nav-item {% if active == 'grid' %}active{% endif %}"
+       {%- if active == 'grid' %} aria-current="page"{% endif %}>
       {{ icon('grid') }}<span>Board</span></a>
-    <a href="/ceo" class="nav-item {% if active == 'ceo' %}active{% endif %}">
-      {{ icon('dollar') }}<span>CEO metrics</span></a>
     {% if user and user['role'] != 'viewer' %}
-    <a href="/checkin" class="nav-item {% if active in ('checkin',) %}active{% endif %}">
+    <a href="/checkin" class="nav-item {% if active in ('checkin',) %}active{% endif %}"
+       {%- if active == 'checkin' %} aria-current="page"{% endif %}>
       {{ icon('check') }}<span>My numbers</span>
-      {%- if request.state.checkin_missing %}<span class="nav-badge">{{ request.state.checkin_missing }}</span>{% endif %}</a>
+      {{- mynumbers_badge(request.state.checkin_missing) }}</a>
     {% endif %}
-    {% if user and user['role'] == 'admin' %}
-    <div class="nav-group">Set up</div>
-    <a href="/admin" class="nav-item {% if active in admin_pages_keys %}active{% endif %}">
+    {% if show_ceo %}
+    <a href="/ceo" class="nav-item nav-desk {% if active == 'ceo' %}active{% endif %}"
+       {%- if active == 'ceo' %} aria-current="page"{% endif %}>
+      {{ icon('dollar') }}<span>CEO metrics</span></a>
+    {% endif %}
+    {% if is_admin %}
+    <div class="nav-group nav-desk">Set up</div>
+    <a href="/admin" class="nav-item nav-desk {% if active in admin_pages_keys %}active{% endif %}"
+       {%- if active in admin_pages_keys %} aria-current="page"{% endif %}>
       {{ icon('gear') }}<span>Admin</span>
       {%- if request.state.setup_blocked %}<span class="nav-badge alert">{{ request.state.setup_blocked }}</span>{% endif %}</a>
+    {% endif %}
+    {% if user %}
+    <button type="button" class="nav-item nav-more {% if active == 'account' or (active in admin_pages_keys) or active == 'ceo' %}active{% endif %}"
+            aria-haspopup="dialog" aria-controls="more-sheet" onclick="openMore()">
+      {{ icon('more') }}<span>More</span></button>
     {% endif %}
   </nav>
   <div class="grow"></div>
   {% if user %}
-  <a href="/account" class="nav-item {% if active == 'account' %}active{% endif %}"
-     title="{{ user['display_name'] }} &middot; Account">
+  <a href="/account" class="nav-item nav-desk {% if active == 'account' %}active{% endif %}"
+     title="{{ user['display_name'] }} &middot; Account"
+     {%- if active == 'account' %} aria-current="page"{% endif %}>
     {{ icon('user') }}<span>{{ user['display_name'] }}</span></a>
-  <form method="post" action="/logout">
+  <form method="post" action="/logout" class="nav-desk">
     <button type="submit" class="nav-item">{{ icon('signout') }}<span>Sign out</span></button>
   </form>
   {% endif %}
+  <button type="button" class="nav-about nav-desk" onclick="openAbout(event)">Made by Aprendio</button>
 </aside>
+{% if user %}
+{# Phone only: the pages that do not earn a tab. #}
+<dialog id="more-sheet" class="more-sheet" aria-labelledby="more-title">
+  <div class="sheet-grip" aria-hidden="true"></div>
+  <h2 id="more-title" class="more-title">More</h2>
+  <nav aria-label="More pages">
+    {% if show_ceo %}<a href="/ceo" class="more-item">{{ icon('dollar') }}<span>CEO metrics</span></a>{% endif %}
+    {% if is_admin %}<a href="/admin" class="more-item">{{ icon('gear') }}<span>Admin</span>
+      {%- if request.state.setup_blocked %}<span class="nav-badge alert">{{ request.state.setup_blocked }}</span>{% endif %}</a>{% endif %}
+    <a href="/account" class="more-item">{{ icon('user') }}<span>Account</span><small>{{ user['display_name'] }}</small></a>
+    <form method="post" action="/logout">
+      <button type="submit" class="more-item">{{ icon('signout') }}<span>Sign out</span></button>
+    </form>
+  </nav>
+  <button type="button" class="more-close" onclick="closeMore()">Close</button>
+</dialog>
+<script>
+function openMore() { var d = document.getElementById("more-sheet"); if (d && !d.open) d.showModal(); }
+function closeMore() { var d = document.getElementById("more-sheet"); if (d && d.open) d.close(); }
+document.addEventListener("click", function (e) {
+  var d = document.getElementById("more-sheet");
+  if (d && d.open && e.target === d) d.close();  /* tap outside the sheet */
+});
+</script>
+{% endif %}
 {% endblock %}
 <main class="page">
 {% if request.state.impersonator %}

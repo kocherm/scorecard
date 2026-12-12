@@ -151,10 +151,15 @@ def test_viewer_is_403_and_never_redirected(env):
 def test_nav_badge_counts_missing(env):
     client = env
     login(client)
-    assert "nav-badge" in client.get("/").text
+    # The badge element is always there (so a save can swap it by id); it is
+    # hidden, and empty, once nothing is missing.
+    badge = 'id="nav-badge-mynumbers"'
+    page = client.get("/").text
+    assert badge in page and f'{badge}>2<' in page
     client.post(f"/checkin/1/{due_week()}", data={"value": "5"})
     client.post(f"/checkin/2/{due_week()}", data={"value": "G"})
-    assert "nav-badge" not in client.get("/").text
+    page = client.get("/").text
+    assert f'{badge} hidden' in page
 
 
 def test_backfill_lives_on_the_catch_up_page_not_the_weekly_one(env):

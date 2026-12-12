@@ -104,7 +104,7 @@ def test_toggle_swaps_surfaces_and_isolates_writes(env):
 
     assert client.post("/admin/settings/demo-toggle").status_code == 200
     r = client.get("/")
-    assert "Acme Robotics" in r.text and "Demo data is on" in r.text
+    assert "Acme Robotics" in r.text
     assert REAL_METRIC not in r.text
 
     # Edit a demo cell: lands in the demo DB, never in the real one.
@@ -113,7 +113,7 @@ def test_toggle_swaps_surfaces_and_isolates_writes(env):
         mid = dcon.execute("SELECT id FROM metrics WHERE name = ?",
                            ("New qualified conversations",)).fetchone()["id"]
     week = wk.current_week(datetime.now(timezone.utc)).isoformat()
-    assert client.post(f"/cell/{mid}/{week}", data={"value": "999"}).status_code == 200
+    assert client.post(f"/quick/{mid}/{week}", data={"value": "999"}).status_code == 200
     assert real_entry_count() == before
     with dbm.connect(str(demo.demo_path())) as dcon:
         row = dcon.execute("SELECT value_numeric FROM entries WHERE metric_id=? AND week_start=?",

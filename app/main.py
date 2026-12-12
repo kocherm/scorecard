@@ -37,6 +37,7 @@ from migrate import ux_simplify
 from . import (admin_ops, alerts, ceo as ceom, channels, db as dbm, demo, entry_ops,
                grid as gridm, passkeys, readiness, weeks as wk)
 from . import export as exportm, hints
+from . import features
 from .api import router as api_router
 from .api_docs import router as api_docs_router
 from .mcp import router as mcp_router
@@ -62,12 +63,31 @@ templates.env.filters["qlabel"] = lambda w: wk.quarter_label(
 # Owner initials, the same way the TV derives them - one rule, so a person is
 # not "MK" on the board and "M" on the television.
 templates.env.filters["initials"] = gridm._initials
+# "Nov 30": the one way staff screens name a week (never Q4-W9).
+templates.env.filters["short_date"] = lambda w: gridm.short_date(
+    w if isinstance(w, date) else wk.parse_week(w))
 # A number the way it must appear inside an <input type=number>: no $,
 # no thousands separators, and no 5.0 where a person typed 5.
 templates.env.filters["plain"] = gridm.plain_value
 # "Why is this red?" - the title/aria-label sentence on each board cell.
 templates.env.globals["cell_hint"] = hints.cell_hint
 templates.env.filters["month_label"] = lambda k: datetime.strptime(k, "%Y-%m").strftime("%b %Y")
+
+
+def _nav_can_see_ceo(user) -> bool:
+    """Whether the nav offers CEO metrics. Its own short read of the REAL db
+    (settings and the user row live there), because base.html renders for
+    every page and not every route holds a connection to pass in."""
+    if user is None:
+        return False
+    if user["role"] == "admin":
+        return True
+    with dbm.get_db() as con:
+        return features.can_see_ceo(con, user)
+
+
+templates.env.globals["nav_can_see_ceo"] = _nav_can_see_ceo
+
 # Cache-buster: changes whenever any hand-written static asset does, so a
 # browser never serves a stale scorecard.css or passkey.js after a deploy.
 templates.env.globals["static_v"] = str(int(max(
@@ -735,21 +755,63 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
 
 
 # ---------------------------------------------------------------- scorecard
+def _out_ids(con: sqlite3.Connection, now: datetime) -> frozenset:
+    """Owners who paused their reminders (they show as "Out" on the board).
+    Read from the connection the board itself reads, so the ids match its
+    rows in screenshot mode too."""
+    today = now.astimezone(wk.BUSINESS_TZ).date()
+    return frozenset(u["id"] for u in con.execute("SELECT * FROM users")
+                     if features.reminders_paused(u, today))
+
+
+def _board_ctx(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
+               real: sqlite3.Connection, now: datetime) -> dict:
+    """Who is looking, and what they may change - shared by the page and by
+    every row a save re-renders, so the two can never disagree."""
+    can_edit = user["role"] in ("editor", "admin")
+    limited = is_limited(request)
+    note = ""
+    if not can_edit:
+        note = "You can look, not change."
+    elif limited:
+        note = "You’re signed in from Slack. You can change your own numbers."
+    return {"can_edit": can_edit, "limited": limited, "note": note,
+            "actor_id": _data_actor_id(con, user),
+            "out_ids": _out_ids(con, now),
+            "oto_on": features.oto_enabled(real)}
+
+
+def _needs(vm: gridm.GridVM, b: dict) -> list:
+    return gridm.build_needs(vm, b["actor_id"], oto_on=b["oto_on"],
+                             can_edit=b["can_edit"], out_ids=b["out_ids"])
+
+
 @app.get("/", response_class=HTMLResponse)
 def grid_page(request: Request, user=Depends(require_viewer),
               con: sqlite3.Connection = Depends(data_db_dep),
               real: sqlite3.Connection = Depends(db_dep)):
-    vm = gridm.build_grid(con, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    vm = gridm.build_grid(con, now)
+    b = _board_ctx(request, con, user, real, now)
+    shot = features.screenshot_mode_on(real, now)
     return render(request, "grid.html", user=user, vm=vm, active="grid",
-                  actions=gridm.build_actions(con, vm),
-                  actor_id=_data_actor_id(con, user),
-                  can_edit=user["role"] in ("editor", "admin"),
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1",
-                  display_token=dbm.get_setting(real, "display_token"))
+                  lede=gridm.build_lede(vm, b["oto_on"]), needs=_needs(vm, b),
+                  can_add=(user["role"] == "admin" and not shot
+                           and not getattr(request.state, "impersonator", None)
+                           and not b["limited"]),
+                  display_token=dbm.get_setting(real, "display_token"), **b)
+
+
+def require_ceo_viewer(user=Depends(require_viewer),
+                       real: sqlite3.Connection = Depends(db_dep)):
+    """/ceo is for admins and whoever features.can_see_ceo lets in."""
+    if not features.can_see_ceo(real, user):
+        raise HTTPException(404)
+    return user
 
 
 @app.get("/ceo", response_class=HTMLResponse)
-def ceo_page(request: Request, rpe: str = "month", user=Depends(require_viewer),
+def ceo_page(request: Request, rpe: str = "month", user=Depends(require_ceo_viewer),
              con: sqlite3.Connection = Depends(data_db_dep),
              real: sqlite3.Connection = Depends(db_dep)):
     """The seven CEO numbers as a page of their own, for everyone who can see
@@ -806,15 +868,16 @@ def _metric_or_404(con: sqlite3.Connection, metric_id: int) -> sqlite3.Row:
 
 
 def _render_row(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
-                metric_id: int) -> HTMLResponse:
+                metric_id: int, *, real: sqlite3.Connection,
+                saved_week: Optional[date] = None) -> HTMLResponse:
     """Everything one saved number changes, in one out-of-band response.
 
-    The ROW, not the cell: a number moves the state dot, the month subtotal,
-    Actual, the sparkline and whether a 1-3-1 is due, all of which are sibling
-    cells of the same <tr>. And the lede with it - "0 of 5 on target" and an
-    "Act on this" card offering to file a 1-3-1 are the rows added up, so
-    leaving them behind puts a sentence on screen that the green row directly
-    under it contradicts.
+    The ROW, not the cell: a number moves the last-week chip, the month total,
+    the trend and the streak badge, all sibling cells of the same <tr>. And
+    the lede with it - "0 of 5 on goal" and a "Needs you" card asking for the
+    number just added are the rows added up, so leaving them behind puts a
+    sentence on screen that the row directly under it contradicts. Then a
+    toast saying what was saved, and the My numbers badge.
 
     The SHAPE is load-bearing and easy to break. htmx picks its fragment parser
     from the response's first tag (makeFragment): lead with <tr> and it wraps
@@ -823,53 +886,47 @@ def _render_row(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
     div comes first, which selects the generic parser, and the row travels
     inside its own <table> so it survives that parser in turn. Every piece is
     hx-swap-oob (htmx's OOB scan is a deep querySelectorAll, so nesting is
-    fine) and the callers swap "none", because the leftover empty <table>
-    shell is not something any target wants."""
-    vm = gridm.build_grid(con, datetime.now(timezone.utc))
-    row = next((r for s in vm.sections for r in s.rows if r.metric_id == metric_id), None)
+    fine), and what is left for the form's own target (#quickedit) is
+    nothing at all."""
+    now = datetime.now(timezone.utc)
+    vm = gridm.build_grid(con, now)
+    section, row = next(((s, r) for s in vm.sections for r in s.rows
+                         if r.metric_id == metric_id), (None, None))
     if row is None:
         raise HTTPException(404)
+    b = _board_ctx(request, con, user, real, now)
+    saved = ""
+    if saved_week is not None:
+        cell = next((c for c in row.cells if c.week == saved_week), None)
+        if cell is not None:
+            shown = cell.display
+            if row.metric_type == "status":
+                shown = {"G": "Green", "Y": "Yellow", "R": "Red"}.get(cell.raw, shown)
+            day = gridm.short_date(saved_week)
+            saved = (f"Saved: {row.name}, {day} = {shown}" if shown
+                     else f"Cleared: {row.name}, {day}")
+    missing = None
+    if user["role"] != "viewer":
+        # The badge counts the REAL db, as every page load does.
+        missing = len(entry_ops.missing_due_metrics(real, user["id"], now))
     html = templates.env.from_string(
-        '{% from "_grid_table.html" import metric_row %}'
-        '{% from "_lede.html" import lede %}'
-        '<div id="board-lede" hx-swap-oob="true">{{ lede(vm, actions) }}</div>'
+        '{% from "_grid_table.html" import metric_row, show_sum %}'
+        '{% from "_lede.html" import lede_block %}'
+        '{% from "_nav_badge.html" import mynumbers_badge %}'
+        '{% from "_icons.html" import icon %}'
+        '<div id="board-lede" hx-swap-oob="true">{{ lede_block(lede, needs, b.oto_on, b.note) }}</div>'
         '<div id="quickedit" hx-swap-oob="innerHTML"></div>'
-        '<table hidden><tbody>{{ metric_row(vm, row, true, actor_id, true) }}'
+        '{% if saved %}<div id="toast" class="toast-mount" role="status" aria-live="polite"'
+        ' hx-swap-oob="true"><div class="toast">{{ icon("ok") }}<span>{{ saved }}</span>'
+        '</div></div>{% endif %}'
+        '{% if missing is not none %}{{ mynumbers_badge(missing, true) }}{% endif %}'
+        '<table hidden><tbody>'
+        '{{ metric_row(vm, row, b, show_sum=(show_sum(section) == "1"),'
+        ' oob=true, saved=(saved != "")) }}'
         '</tbody></table>'
-    ).render(vm=vm, row=row, actor_id=_data_actor_id(con, user),
-             actions=gridm.build_actions(con, vm))
+    ).render(vm=vm, row=row, section=section, b=b, saved=saved, missing=missing,
+             lede=gridm.build_lede(vm, b["oto_on"]), needs=_needs(vm, b))
     return HTMLResponse(html)
-
-
-@app.get("/cell/{metric_id}/{week}/edit", response_class=HTMLResponse)
-def cell_edit_form(metric_id: int, week: str, request: Request,
-                   user=Depends(require_editor),
-                   con: sqlite3.Connection = Depends(data_db_dep)):
-    m = _metric_or_404(con, metric_id)
-    w = wk.parse_week(week)
-    e = con.execute("SELECT * FROM entries WHERE metric_id=? AND week_start=?",
-                    (metric_id, week)).fetchone()
-    current = None
-    if e:
-        current = e["value_status"] if m["metric_type"] == "status" else e["value_numeric"]
-    return render(request, "_cell_form.html", metric=m, week=week, current=current)
-
-
-@app.post("/cell/{metric_id}/{week}", response_class=HTMLResponse)
-def cell_save(metric_id: int, week: str, request: Request, value: str = Form(...),
-              user=Depends(require_editor),
-              con: sqlite3.Connection = Depends(data_db_dep)):
-    m = _metric_or_404(con, metric_id)
-    w = wk.parse_week(week)
-    if w > wk.current_week(datetime.now(timezone.utc)):
-        raise HTTPException(422, "Future week")
-    actor = _data_actor_id(con, _real_actor(request, user))
-    try:
-        entry_ops.save_value(con, m, w, value, source="manual", user_id=actor)
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    con.commit()
-    return _render_row(request, con, user, metric_id)
 
 
 # ------------------------------------------------- quick edit (board pencil)
@@ -883,46 +940,85 @@ QUICK_STEP = 1
 QUICK_ORIGINS = ("ceo",)
 
 
+def _quick_quarters(con: sqlite3.Connection, now: datetime) -> list[tuple[int, int]]:
+    """Every quarter the board shows a week of, plus last week's and this
+    week's. A cell click names its week, and a week the dialog cannot offer
+    would silently fall back to a different one - so the dialog must reach
+    every column the board draws, not just the current quarter."""
+    weeks = list(gridm.board_weeks(con, now))
+    weeks += [wk.last_closed_week(now), wk.current_week(now)]
+    out: list[tuple[int, int]] = []
+    for w in sorted(weeks):
+        q = wk.quarter_of(w)
+        if q not in out:
+            out.append(q)
+    return out
+
+
 def _quick_points(con: sqlite3.Connection, metric_id: int, now: datetime):
-    """(metric VM, the weeks its quick editor can write - newest first).
+    """(metric VM, every scored point by week, the weeks its quick editor can
+    write - newest first).
 
     build_metric is reused rather than re-queried: it already scores a metric
     week by week WITH the target each week was judged against, so the dialog
     and /m/{id} cannot disagree about what a week was worth. Its default
-    quarter is the DUE week's, which is what guarantees the due week is on
-    offer. In the first week of a new quarter the CURRENT week falls in the
-    next one, so that quarter is fetched too - otherwise the one week most
-    likely to be edited from a phone would be the one the pencil could not
-    reach."""
+    quarter is last week's; every other quarter the board window touches is
+    fetched too (_quick_quarters), so any cell the board shows can be opened
+    - including the current week in the first days of a new quarter."""
     mvm = gridm.build_metric(con, metric_id, now)
     if mvm is None:
         raise HTTPException(404)
-    points = list(mvm.points)
-    cur_q = wk.quarter_of(wk.current_week(now))
-    if cur_q != (mvm.year, mvm.quarter):
-        nxt = gridm.build_metric(con, metric_id, now, year=cur_q[0], quarter=cur_q[1])
-        if nxt is not None:
-            points += nxt.points
-    points = [p for p in points if p.editable]
-    points.reverse()
-    return mvm, points
+    by_week = {p.week: p for p in mvm.points}
+    for y, q in _quick_quarters(con, now):
+        if (y, q) == (mvm.year, mvm.quarter):
+            continue
+        other = gridm.build_metric(con, metric_id, now, year=y, quarter=q)
+        if other is not None:
+            by_week.update({p.week: p for p in other.points})
+    points = sorted((p for p in by_week.values() if p.editable),
+                    key=lambda p: p.week, reverse=True)
+    return mvm, by_week, points
 
 
-def _quick_render(request: Request, con: sqlite3.Connection, metric_id: int,
-                  week: str, *, err: Optional[str] = None,
+def _point_word(m, p) -> str:
+    if p is None or p.raw is None:
+        return ""
+    if m.metric_type == "status":
+        return {"G": "Green", "Y": "Yellow", "R": "Red"}.get(p.raw, p.display)
+    return p.display
+
+
+def _quick_render(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
+                  metric_id: int, week: str, *, err: Optional[str] = None,
                   value: Optional[str] = None, origin: str = "") -> HTMLResponse:
     now = datetime.now(timezone.utc)
-    mvm, points = _quick_points(con, metric_id, now)
+    mvm, by_week, points = _quick_points(con, metric_id, now)
     if not points:
         raise HTTPException(422, "This metric has no week to enter yet")
     sel = next((p for p in points if p.week == mvm.last_closed), points[0])
     if week:
         sel = next((p for p in points if p.week.isoformat() == week), sel)
+    # "Week before 7": the number typed last time is what makes this one
+    # easy to type. It may sit in the quarter before the window.
+    prev_week = sel.week - timedelta(days=7)
+    prev = by_week.get(prev_week)
+    if prev is None:
+        y, q = wk.quarter_of(prev_week)
+        older = gridm.build_metric(con, metric_id, now, year=y, quarter=q)
+        if older is not None:
+            prev = next((p for p in older.points if p.week == prev_week), None)
+    goal = sel.target_display if sel.target_display != "-" else ""
+    if mvm.metric_type == "status" and goal in ("", "G"):
+        goal = "Green"
     last = con.execute(
         "SELECT source FROM entry_audit WHERE metric_id = ? ORDER BY id DESC LIMIT 1",
         (metric_id,)).fetchone()
     return render(request, "_quick_edit.html", m=mvm, sel=sel, points=points,
                   err=err, value=value, step=QUICK_STEP, origin=origin,
+                  prev=prev if prev is not None and prev.raw is not None else None,
+                  prev_display=_point_word(mvm, prev), goal_display=goal,
+                  mine=(mvm.dri_user_id is not None
+                        and mvm.dri_user_id == _data_actor_id(con, user)),
                   api_written=bool(last and last["source"] == "api"))
 
 
@@ -930,7 +1026,7 @@ def _quick_render(request: Request, con: sqlite3.Connection, metric_id: int,
 def quick_edit_form(metric_id: int, request: Request, week: str = "",
                     origin: str = "", user=Depends(require_editor),
                     con: sqlite3.Connection = Depends(data_db_dep)):
-    return _quick_render(request, con, metric_id, week,
+    return _quick_render(request, con, user, metric_id, week,
                          origin=origin if origin in QUICK_ORIGINS else "")
 
 
@@ -938,7 +1034,8 @@ def quick_edit_form(metric_id: int, request: Request, week: str = "",
 def quick_edit_save(metric_id: int, week: str, request: Request,
                     value: str = Form(""), origin: str = Form(""),
                     user=Depends(require_editor),
-                    con: sqlite3.Connection = Depends(data_db_dep)):
+                    con: sqlite3.Connection = Depends(data_db_dep),
+                    real: sqlite3.Connection = Depends(db_dep)):
     """Save and swap the row behind the dialog out of band.
 
     A bad number re-renders the DIALOG with the message rather than returning
@@ -953,8 +1050,8 @@ def quick_edit_save(metric_id: int, week: str, request: Request,
         entry_ops.save_value(con, m, w, value, source="manual", user_id=actor)
     except ValueError as e:
         origin = origin if origin in QUICK_ORIGINS else ""
-        return _quick_render(request, con, metric_id, week, err=str(e), value=value,
-                             origin=origin)
+        return _quick_render(request, con, user, metric_id, week, err=str(e),
+                             value=value, origin=origin)
     con.commit()
     if origin in QUICK_ORIGINS:
         # Not the board: there is no row to swap, and a CEO metric may sit in
@@ -962,8 +1059,8 @@ def quick_edit_save(metric_id: int, week: str, request: Request,
         # a ratio, the margin and the bars, so the page simply reloads.
         return HTMLResponse("", headers={"HX-Refresh": "true"})
     # Empty body for #quickedit (the dialog goes away) plus the refreshed row,
-    # which lands by id wherever it is on the board.
-    return _render_row(request, con, user, metric_id)
+    # the lede, a toast and the badge, which land by id.
+    return _render_row(request, con, user, metric_id, real=real, saved_week=w)
 
 
 # ---------------------------------------------------------------- my numbers

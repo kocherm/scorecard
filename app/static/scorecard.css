@@ -110,6 +110,49 @@ body {
 }
 .sidenav .grow { flex: 1; }
 .sidenav form { margin: 0; }
+/* Orange as TEXT needs a darker tone than the accent fill to be readable on
+   white (the mockups' #B8480F). Scoped here, not in :root, to keep merges
+   of the token block trivial. */
+body { --accent-ink: #B8480F; }
+/* "More" is the phone's tab for everything that is not a weekly job. On a
+   computer the rail already shows those, so the button is not drawn. */
+.sidenav .nav-item.nav-more { display: none; }
+/* hidden must win over any display rule given to the badge: at zero it
+   stays in the DOM so an out-of-band swap can find it. */
+.nav-badge[hidden] { display: none; }
+.nav-about {
+  margin: 6px 0 0; padding: 4px 8px; border: none; background: none;
+  font: inherit; font-size: 11px; text-align: left; cursor: pointer;
+  color: rgba(255,255,255,0.45);
+}
+.nav-about:hover, .nav-about:focus-visible { color: #fff; }
+dialog.more-sheet {
+  border: none; padding: 8px 16px 16px; margin: auto auto 0;
+  width: 100%; max-width: 480px; border-radius: 16px 16px 0 0;
+  box-shadow: var(--shadow-floating); font-family: "Poppins", sans-serif;
+}
+dialog.more-sheet::backdrop { background: rgba(15,26,46,0.55); }
+.sheet-grip, .qe-grip {
+  width: 40px; height: 4px; border-radius: 2px; background: var(--mist);
+  margin: 0 auto 6px;
+}
+.more-title { margin: 4px 4px 8px; font-size: 13px; font-weight: 600;
+  letter-spacing: 0.08em; text-transform: uppercase; color: var(--slate); }
+.more-sheet nav, .more-sheet form { display: flex; flex-direction: column; margin: 0; }
+.more-item {
+  display: flex; align-items: center; gap: 14px; min-height: 52px;
+  padding: 0 8px; border: none; border-bottom: 1px solid var(--pearl);
+  background: none; font: inherit; font-size: 16px; font-weight: 500;
+  color: var(--navy); text-decoration: none; text-align: left; cursor: pointer;
+}
+.more-item svg { width: 20px; height: 20px; flex: none; color: var(--slate); }
+.more-item span:not(.nav-badge) { flex: 1; }
+.more-item small { font-size: 13px; color: var(--slate); font-weight: 400; }
+.more-close {
+  width: 100%; height: 48px; margin-top: 10px; border-radius: var(--radius-md);
+  border: 1px solid var(--mist); background: #fff; color: var(--navy);
+  font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
+}
 
 /* Second level: the admin screens, on the admin screens. */
 .subnav {
@@ -175,58 +218,103 @@ h1 { font-size: 24px; font-weight: 600; color: var(--navy); margin: 2px 0 4px; l
 .lede-line b.gone { color: var(--silver); }
 .lede-line b.wait { color: var(--amber-deep); }
 
-.acts { margin: 0 0 22px; }
-.acts-label {
-  font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase;
-  color: var(--silver); font-weight: 500; margin: 0 0 8px;
+/* One quiet line for a Slack-link session or a viewer. */
+.board-note {
+  display: flex; gap: 8px; align-items: flex-start; max-width: 78ch;
+  margin: 0 0 14px; padding: 10px 12px; border-radius: var(--radius-md);
+  background: var(--pearl); color: var(--ink-light); font-size: 13px; line-height: 1.45;
 }
-.acts-grid {
+.board-note svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--slate); }
+
+/* "Needs you": the reader's own cards first, each with the one thing to do. */
+.needs { margin: 0 0 22px; }
+.needs-label {
+  font-size: 11.5px; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--slate); font-weight: 600; margin: 0 0 8px;
+}
+.needs-grid {
   display: grid; gap: 10px;
-  grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
 }
-.act {
-  background: #fff; border: 1px solid var(--cloud);
-  border-left: 3px solid var(--red);
-  border-radius: var(--radius-lg); padding: 12px 14px;
-  box-shadow: var(--shadow-subtle);
+.need {
+  background: #fff; border: 1px solid var(--cloud); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card); padding: 12px 14px;
   display: flex; flex-direction: column; gap: 4px;
 }
-.act.stale { border-left-color: var(--stale); }
-.act-badge {
-  font-size: 9.5px; letter-spacing: 0.09em; text-transform: uppercase;
-  font-weight: 600; color: var(--red-deep);
+.need[hidden] { display: none; }
+.need-tags { display: flex; gap: 6px; }
+.tag {
+  display: inline-block; padding: 2px 9px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; line-height: 1.5;
 }
-.act.stale .act-badge { color: var(--silver); }
-.act-name { font-size: 14px; font-weight: 600; color: var(--ink); margin: 0; }
-.act-num {
+.tag.red { background: var(--red-deep); color: #fff; }
+.tag.notin { background: var(--pearl); color: var(--ink-light); }
+.tag.late { background: var(--mist); color: var(--ink); }
+.tag.yours { background: var(--navy); color: #fff; }
+.need-name { font-size: 15px; font-weight: 600; color: var(--ink); margin: 0; line-height: 1.3; }
+.need-name a { color: inherit; text-decoration: none; }
+.need-name a:hover { color: var(--accent-ink); text-decoration: underline; }
+.need-num {
   font-size: 22px; font-weight: 600; color: var(--navy);
   line-height: 1.15; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
 }
-.act-num small {
-  font-size: 12px; font-weight: 400; color: var(--silver);
-  margin-left: 6px; letter-spacing: 0;
-}
-.act-foot {
+.need-num small { font-size: 12.5px; font-weight: 400; color: var(--slate); margin-left: 4px; letter-spacing: 0; }
+.need-why { margin: 0; font-size: 12.5px; color: var(--ink-light); }
+.need-foot {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 10px; margin-top: 4px; padding-top: 8px;
-  border-top: 1px solid var(--ivory);
+  gap: 10px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--pearl);
 }
-.act-who {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12px; color: var(--slate); min-width: 0;
+.need-who { font-size: 12.5px; color: var(--slate); min-width: 0; }
+.need-do {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  height: 36px; padding: 0 14px; border-radius: var(--radius-md);
+  border: 1px solid var(--mist); background: #fff; color: var(--navy);
+  font: inherit; font-size: 13px; font-weight: 600; text-decoration: none;
+  white-space: nowrap; cursor: pointer;
 }
-.act-who .av {
-  width: 20px; height: 20px; border-radius: 999px; flex: none;
-  background: var(--navy); color: #fff;
-  font-size: 9px; font-weight: 600; font-style: normal;
-  display: inline-flex; align-items: center; justify-content: center;
+.need-do.primary { border-color: var(--navy); background: var(--navy); color: #fff; }
+.need-do:hover { border-color: var(--navy); }
+.need-do.primary:hover { background: var(--navy-light); }
+.need-do:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.need-wait { font-size: 12.5px; font-weight: 500; color: var(--slate); text-align: right; }
+.needs-more {
+  margin-top: 10px; height: 36px; padding: 0 14px; border-radius: var(--radius-md);
+  border: 1px solid var(--mist); background: #fff; color: var(--navy);
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
 }
-.act-step { font-size: 11.5px; color: var(--silver); text-align: right; }
-.act-do {
-  font-size: 12px; font-weight: 500; color: var(--accent);
-  text-decoration: none; white-space: nowrap;
+.needs-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* A paused owner: a fact, said quietly. */
+.out-tag {
+  display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 600; line-height: 16px; vertical-align: 1px;
+  background: var(--pearl); color: var(--slate);
 }
-.act-do:hover { color: var(--accent-hover); text-decoration: underline; }
+
+/* The save's "it worked" moment: a toast that leaves on its own, and the
+   row it changed glowing once. CSS only - a new toast replaces the old by
+   id, which restarts the animation. */
+.toast-mount { position: fixed; left: 50%; bottom: 24px; z-index: 60;
+  transform: translateX(-50%); pointer-events: none; }
+.toast {
+  display: flex; align-items: center; gap: 10px; max-width: min(520px, calc(100vw - 24px));
+  padding: 14px 16px; border-radius: 10px; background: var(--navy-deep); color: #fff;
+  font-size: 15px; font-weight: 500; line-height: 1.35; box-shadow: var(--shadow-elevated);
+  animation: toast-life 4.5s var(--ease) forwards;
+}
+.toast svg { width: 18px; height: 18px; flex: none; color: var(--green); }
+@keyframes toast-life {
+  0% { opacity: 0; transform: translateY(8px); }
+  6%, 85% { opacity: 1; transform: none; }
+  100% { opacity: 0; visibility: hidden; }
+}
+tr.just-saved > td { animation: row-glow 2.2s var(--ease); }
+@keyframes row-glow { 0%, 30% { background-color: var(--accent-muted); } }
+@media (prefers-reduced-motion: reduce) {
+  .toast { animation-duration: 6s; }
+  tr.just-saved > td { animation: none; }
+}
+.board-foot { margin: 4px 0 28px; font-size: 13px; }
+.board-foot a { color: var(--accent-ink); font-weight: 500; }
 
 /* ---------- scorecard grid ---------- */
 .card {
@@ -243,29 +331,21 @@ h1 { font-size: 24px; font-weight: 600; color: var(--navy); margin: 2px 0 4px; l
 .grid-wrap { overflow-x: auto; }
 table.grid { border-collapse: collapse; width: 100%; }
 
-th.band {
-  background: #fff; color: var(--navy);
-  font-size: 11px; font-weight: 600; letter-spacing: 0.08em;
-  padding: 8px 8px 2px; border-bottom: none;
-}
-th.band.current-month { color: var(--accent); }
+/* One header row: each week by its date, with LAST week - the column a
+   decision comes from - carrying the orange, and this week saying it is not
+   over yet. The unfinished week used to carry the highlight, which pointed
+   people at the one column nothing was due in. */
 th.wk {
-  font-size: 10px; font-weight: 500; color: var(--mist);
-  padding: 2px 4px 6px; border-bottom: 1px solid var(--pearl);
-  min-width: 50px; white-space: nowrap;
+  font-size: 12px; font-weight: 500; color: var(--slate); line-height: 1.35;
+  padding: 10px 4px 8px; vertical-align: bottom; text-align: center;
+  border-bottom: 1px solid var(--pearl); min-width: 56px; white-space: nowrap;
 }
-th.wk .d { display: block; font-size: 9.5px; color: var(--mist); font-weight: 400; }
-th.wk.hot { color: var(--slate); }
-th.wk.hot .d { color: var(--mist); }
-th.wk.current { color: var(--navy); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
-/* The last CLOSED week is the column a decision comes from - it was styled
-   almost identically to a week from two months ago. */
-th.wk.due {
-  color: var(--navy); font-weight: 600; background: var(--pearl);
-  box-shadow: inset 0 -2px 0 var(--navy);
-}
-th.wk.due .d { color: var(--slate); }
-td.cell.due-week { background: var(--pearl); }
+th.wk .h { display: block; font-size: 13px; font-weight: 600; color: var(--navy); }
+th.wk .d { display: block; font-size: 11px; font-weight: 500; }
+th.wk.due { background: var(--accent-subtle); box-shadow: inset 0 3px 0 var(--accent); min-width: 96px; }
+th.wk.due .d { color: var(--accent-ink); font-weight: 600; }
+th.wk.current .h { color: var(--ink-light); font-weight: 500; font-size: 12px; }
+td.cell.due-week { background: var(--accent-subtle); }
 td.cell.due-week .vchip { font-size: 14px; }
 td.cell.due-week.editable:hover { background: var(--accent-muted); }
 th.metric-col, td.metric-cell {
@@ -273,8 +353,10 @@ th.metric-col, td.metric-cell {
   position: sticky; left: 0; background: #fff; z-index: 2;
   border-right: 1px solid var(--pearl);
 }
-th.metric-col { font-size: 10.5px; color: var(--silver); font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; border-bottom: 1px solid var(--pearl); }
-td.metric-cell .mrow { display: flex; align-items: center; gap: 8px; }
+th.metric-col { font-size: 12px; color: var(--slate); font-weight: 500; vertical-align: bottom; border-bottom: 1px solid var(--pearl); }
+td.metric-cell .mrow { display: flex; align-items: center; gap: 10px; }
+td.metric-cell .mtext { flex: 1; min-width: 0; }
+td.metric-cell .mline { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
 /* Shared state dot: the grid, the check-in list and the catch-up matrix all
    say "how did this metric finish last week" the same way. Unscoped on
    purpose - it was scoped to the grid, so every later surface that used the
@@ -286,16 +368,7 @@ td.metric-cell .mrow { display: flex; align-items: center; gap: 8px; }
 .dot.red { background: var(--red); }
 .dot.stale { background: var(--stale); }
 td.metric-cell .mname { font-weight: 500; color: var(--ink); font-size: 14.5px; line-height: 1.3; }
-td.metric-cell .mdri {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 11.5px; color: var(--slate); margin: 3px 0 0 17px;
-}
-td.metric-cell .mdri .av {
-  width: 18px; height: 18px; border-radius: 999px; flex: none;
-  background: var(--navy); color: #fff;
-  font-size: 8.5px; font-weight: 600; font-style: normal; letter-spacing: 0.02em;
-  display: inline-flex; align-items: center; justify-content: center;
-}
+td.metric-cell .mdri { font-size: 12px; color: var(--slate); margin: 2px 0 0; }
 td.metric-cell .mdri .unowned { color: var(--red-deep); font-weight: 500; }
 td.metric-cell .mrow.key .mname { font-weight: 600; color: var(--navy); }
 td.metric-cell .keymark { color: var(--accent); font-size: 12px; line-height: 1; }
@@ -306,6 +379,11 @@ td.metric-cell .keymark { color: var(--accent); font-size: 12px; line-height: 1;
   text-decoration: none; white-space: nowrap;
 }
 .badge-131.filed { color: var(--green-deep); background: var(--green-subtle); }
+.badge-131 { margin-left: 0; }
+.badge-streak {
+  display: inline-block; padding: 1px 8px; border-radius: 999px; white-space: nowrap;
+  font-size: 11px; font-weight: 600; color: var(--red-deep); background: var(--red-subtle);
+}
 
 tbody tr { border-bottom: 1px solid var(--pearl); }
 tbody tr:last-child { border-bottom: none; }
@@ -325,25 +403,46 @@ td.cell.editable:hover { background: var(--accent-subtle); }
 .vchip.stale  { background: var(--stale-subtle); color: var(--silver); font-weight: 500; }
 .vchip.no-target { background: var(--ivory); color: var(--slate); font-weight: 500; }
 .vchip.pending { color: var(--mist); font-weight: 400; }
-td.cell.hot .vchip.green  { background: var(--green); color: #fff; }
-td.cell.hot .vchip.yellow { background: var(--amber); color: #fff; }
-td.cell.hot .vchip.red    { background: var(--red);   color: #fff; }
-td.cell.hot .vchip.stale  { background: var(--mist);  color: #fff; }
-td.cell.hot .vchip { font-size: 14px; padding: 4px 10px; }
-td.cell.current-week .vchip.pending {
-  border: 1px dashed var(--accent-line); color: var(--mist);
-  padding: 2px 10px; background: #fff;
+/* Last week is the one to read, so it alone is saturated - in the deep
+   tones, which carry white text at a readable contrast. */
+td.cell.due-week .vchip.green  { background: var(--green-deep); color: #fff; }
+td.cell.due-week .vchip.yellow { background: var(--amber-deep); color: #fff; }
+td.cell.due-week .vchip.red    { background: var(--red-deep);   color: #fff; }
+td.cell.due-week .vchip { padding: 4px 10px; }
+/* This week, not over yet: an empty cell is a quiet dot, not a box asking
+   for a number nothing is due in. */
+.vchip.quiet { min-width: 0; padding: 0; background: none; color: var(--mist);
+  font-size: 20px; line-height: 1; font-weight: 600; }
+/* Nothing came in. Not in yet before the Wednesday deadline, Late after. */
+.vchip.notin {
+  background: #fff; border: 1px dashed var(--slate); color: var(--ink-light);
+  font-weight: 600; white-space: nowrap;
 }
+td.cell.wk-old .vchip.notin { border-style: dotted; color: var(--slate); font-size: 12px; font-weight: 500; }
+/* The same, when you can add it: a real button inside the cell, so it is a
+   tab stop. The click bubbles to the cell, which opens the quick editor. */
+.vadd {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 38px; padding: 3px 9px; border-radius: var(--radius-sm);
+  border: 1px dashed var(--slate); background: #fff; color: var(--ink-light);
+  font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.vadd svg { width: 13px; height: 13px; flex: none; color: var(--silver); }
+.vadd-p { display: none; }
+.vadd:hover { border-color: var(--accent-ink); color: var(--accent-ink); }
+.vadd:hover svg { color: var(--accent-ink); }
+.vadd:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 td.subtotal, th.subtotal {
   background: var(--ivory); font-size: 11.5px; font-weight: 600; color: var(--slate);
   text-align: center; min-width: 54px; padding: 4px 6px;
   border-left: 1px solid var(--pearl); border-right: 1px solid var(--cloud);
 }
-th.subtotal { font-size: 9.5px; letter-spacing: 0.06em; color: var(--silver); border-bottom: 1px solid var(--pearl); }
-td.pin, th.pin { text-align: center; min-width: 72px; font-size: 12.5px; background: #fff; }
-th.pin { font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--silver); font-weight: 500; border-bottom: 1px solid var(--pearl); }
-td.pin.target { color: var(--slate); border-left: 1px solid var(--pearl); }
+th.subtotal { font-size: 12px; color: var(--slate); border-bottom: 1px solid var(--pearl); }
+td.pin, th.pin { text-align: center; min-width: 72px; font-size: 13px; background: #fff; }
+th.pin { font-size: 12px; color: var(--slate); font-weight: 500; vertical-align: bottom;
+  padding: 10px 6px 8px; border-bottom: 1px solid var(--pearl); }
+td.pin.target { color: var(--ink-light); border-left: 1px solid var(--pearl); }
 td.pin.actual { font-weight: 600; color: var(--navy); font-size: 13px; }
 
 .spark { display: inline-flex; gap: 3px; align-items: flex-end; height: 26px; }
@@ -354,17 +453,6 @@ td.pin.actual { font-weight: 600; color: var(--navy); font-size: 13px; }
 .spark i.red { background: var(--red); }
 .spark i.stale { background: var(--mist); }
 
-/* inline cell editor */
-.cell-form { display: flex; gap: 4px; align-items: center; justify-content: center; }
-.cell-form input[type=number], .cell-form select {
-  width: 64px; padding: 4px 6px; font: inherit; font-size: 12.5px;
-  border: 1px solid var(--accent); border-radius: var(--radius-sm); outline: none;
-  text-align: center; background: #fff;
-}
-.cell-form button {
-  border: none; background: var(--navy); color: #fff; border-radius: var(--radius-sm);
-  font-size: 11px; padding: 4px 8px; cursor: pointer; font-family: inherit;
-}
 
 /* ---------- the board's pencil + quick editor ----------
    Clicking a cell has always opened an editor; nothing said so, and a 50px
@@ -373,15 +461,17 @@ td.pin.actual { font-weight: 600; color: var(--navy); font-size: 13px; }
    it stays on screen however far the weeks are scrolled sideways. */
 .mpen {
   margin-left: auto; flex: none; padding: 0;
-  width: 26px; height: 26px;
+  width: 32px; height: 32px;
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid transparent; border-radius: var(--radius-sm);
-  background: none; color: var(--mist); cursor: pointer;
+  background: none; color: var(--silver); cursor: pointer;
   font-family: inherit;
   transition: opacity 120ms var(--ease), color 120ms var(--ease);
-  opacity: 0;
+  /* Always faintly there: a pencil that only appears on hover tells nobody
+     the board can be changed. */
+  opacity: 0.55;
 }
-.mpen svg { width: 14px; height: 14px; }
+.mpen svg { width: 15px; height: 15px; }
 tbody tr:hover .mpen { opacity: 1; }
 .mpen:hover { color: var(--accent); border-color: var(--cloud); background: #fff; }
 .mpen:focus-visible {
@@ -396,57 +486,60 @@ tbody tr:hover .mpen { opacity: 1; }
 }
 
 dialog.qe {
-  border: none; padding: 0; width: 380px; max-width: calc(100vw - 32px);
+  border: none; padding: 0; width: 420px; max-width: calc(100vw - 32px);
   border-radius: var(--radius-lg); box-shadow: var(--shadow-floating);
   font-family: "Poppins", sans-serif; color: var(--ink);
   background: #fff;
 }
-dialog.qe::backdrop { background: rgba(15,26,46,0.45); }
+dialog.qe::backdrop { background: rgba(15,26,46,0.55); }
+/* The grip only means something on a bottom sheet (phone). */
+dialog.qe .qe-grip { display: none; }
 .qe-head {
   display: flex; align-items: flex-start; gap: 12px;
-  padding: 18px 20px 12px; border-bottom: 1px solid var(--pearl);
+  padding: 18px 20px 10px;
 }
 .qe-titles { flex: 1; min-width: 0; }
 .qe-eyebrow {
   font-size: 10.5px; font-weight: 500; letter-spacing: 0.08em;
   text-transform: uppercase; color: var(--silver);
 }
-.qe-title { margin: 2px 0 0; font-size: 17px; font-weight: 600; color: var(--navy); }
+.qe-title { margin: 0; font-size: 19px; font-weight: 600; line-height: 1.3; color: var(--navy); }
+/* "Video scripts drafted · Week of Nov 30" is one heading for a screen
+   reader and two lines to the eye. */
+.qe-week-name { display: block; font-size: 15px; font-weight: 600; color: var(--accent-ink); }
+.qe-sep { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.qe-wk-note { font-weight: 500; color: var(--slate); font-size: 13px; }
 .qe-x {
-  flex: none; border: none; background: none; cursor: pointer;
-  font-size: 22px; line-height: 1; color: var(--mist);
-  padding: 2px 6px; border-radius: var(--radius-sm); font-family: inherit;
+  flex: none; width: 44px; height: 44px; margin: -8px -12px 0 0;
+  border: none; background: none; cursor: pointer;
+  font-size: 26px; line-height: 1; color: var(--ink-light);
+  border-radius: var(--radius-sm); font-family: inherit;
 }
 .qe-x:hover { color: var(--ink); background: var(--ivory); }
+.qe-x:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-.qe-week {
-  display: flex; align-items: center; gap: 10px;
-  padding: 12px 20px; background: var(--ivory); border-bottom: 1px solid var(--pearl);
-  font-size: 12px; color: var(--slate);
+.qe-context {
+  margin: 0 20px; padding: 10px 14px; border-radius: var(--radius-md);
+  background: var(--ivory); font-size: 15px; color: var(--ink-light);
 }
-.qe-week label { font-weight: 500; }
-.qe-week select {
-  flex: 1; min-width: 0; padding: 5px 8px; font: inherit; font-size: 12.5px;
-  border: 1px solid var(--cloud); border-radius: var(--radius-sm); background: #fff;
-}
-.qe-week select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.qe-target { flex: none; font-size: 11.5px; color: var(--silver); white-space: nowrap; }
+.qe-context b { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 
 .qe-err {
-  margin: 0; padding: 10px 20px; font-size: 12.5px;
+  margin: 12px 20px 0; padding: 10px 14px; font-size: 14px; border-radius: var(--radius-md);
   background: var(--red-subtle); color: var(--red-deep);
 }
-.qe-body { margin: 0; padding: 18px 20px 6px; }
+.qe-body { margin: 0; padding: 14px 20px 4px; display: flex; flex-direction: column; gap: 10px; }
+.qe-label { font-size: 14px; font-weight: 500; color: var(--ink-light); margin-bottom: -4px; }
 
 /* The number, sized to be read and pressed rather than squinted at. */
 .qe-num { display: flex; align-items: center; gap: 10px; }
-.qe-num input {
-  flex: 1; min-width: 0; text-align: center;
-  padding: 10px 8px; font: inherit; font-size: 24px; font-weight: 600;
+dialog.qe .qe-num input {
+  flex: 1; min-width: 0; height: 56px; text-align: center;
+  padding: 0 8px; font: inherit; font-size: 28px; font-weight: 600;
   font-variant-numeric: tabular-nums; color: var(--navy);
-  border: 1px solid var(--cloud); border-radius: var(--radius-md); background: #fff;
+  border: 2px solid var(--mist); border-radius: var(--radius-md); background: #fff;
 }
-.qe-num input:focus {
+dialog.qe .qe-num input:focus {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-subtle);
 }
 /* Spinners would put a second, 12px-tall pair of steppers next to these. */
@@ -454,55 +547,59 @@ dialog.qe::backdrop { background: rgba(15,26,46,0.45); }
 .qe-num input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .qe-num input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .qe-step {
-  flex: none; width: 46px; height: 46px; border-radius: var(--radius-md);
-  border: 1px solid var(--cloud); background: #fff; color: var(--navy);
-  font: inherit; font-size: 20px; font-weight: 500; line-height: 1; cursor: pointer;
+  flex: none; width: 56px; height: 56px; border-radius: var(--radius-md);
+  border: 1px solid var(--mist); background: #fff; color: var(--navy);
+  font: inherit; font-size: 26px; font-weight: 500; line-height: 1; cursor: pointer;
 }
-.qe-step:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-subtle); }
+.qe-step:hover { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-subtle); }
 .qe-step:active { background: var(--accent-muted); }
 .qe-step:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.qe-hint { margin: 8px 0 0; font-size: 11.5px; color: var(--silver); }
+.qe-hint { margin: -2px 0 0; font-size: 13px; color: var(--slate); }
+.qe-save {
+  height: 52px; border: none; border-radius: var(--radius-md);
+  background: var(--navy); color: #fff; cursor: pointer;
+  font: inherit; font-size: 17px; font-weight: 600;
+}
+.qe-save:hover { background: var(--navy-light); }
+.qe-save:focus-visible, .qe-cancel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.qe-cancel {
+  height: 44px; border: none; background: none; cursor: pointer;
+  font: inherit; font-size: 15px; font-weight: 500; color: var(--ink-light);
+}
+.qe-cancel:hover { color: var(--ink); text-decoration: underline; }
 
 /* Status and binary: the tap IS the answer, so every option is a submit. */
 .qe-choice { display: flex; gap: 8px; }
 .qe-opt {
-  flex: 1; padding: 12px 6px; border-radius: var(--radius-md);
-  border: 1px solid var(--cloud); background: #fff; color: var(--slate);
-  font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+  flex: 1; min-height: 52px; padding: 0 6px; border-radius: var(--radius-md);
+  border: 1px solid var(--mist); background: #fff; color: var(--ink-light);
+  font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
 }
 .qe-opt:hover { border-color: var(--slate); color: var(--ink); }
 .qe-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.qe-opt.g.sel { background: var(--green); border-color: var(--green); color: #fff; }
-.qe-opt.y.sel { background: var(--amber); border-color: var(--amber); color: #fff; }
-.qe-opt.r.sel { background: var(--red); border-color: var(--red); color: #fff; }
+.qe-opt.g.sel { background: var(--green-deep); border-color: var(--green-deep); color: #fff; }
+.qe-opt.y.sel { background: var(--amber-deep); border-color: var(--amber-deep); color: #fff; }
+.qe-opt.r.sel { background: var(--red-deep); border-color: var(--red-deep); color: #fff; }
 
+/* Footer: whose number this is (an admin bumping someone else's should see
+   the name before Save), and the week picker for any other week. */
 .qe-foot {
-  display: flex; align-items: center; gap: 8px;
-  padding: 16px 0 14px; margin-top: 4px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 12px 20px 14px; border-top: 1px solid var(--pearl);
+  font-size: 12.5px; color: var(--slate);
 }
-/* Whose number this is, said out loud: an admin bumping someone else's metric
-   on a call should see the name before Save, not discover it in Activity. */
-.qe-who {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
-  font-size: 11.5px; color: var(--slate);
+.qe-who { flex: 1; min-width: 0; }
+.qe-other { font-weight: 500; }
+.qe-week-sel {
+  min-height: 36px; padding: 4px 8px; font: inherit; font-size: 13px;
+  border: 1px solid var(--cloud); border-radius: var(--radius-sm); background: #fff;
 }
-.qe-who .av {
-  width: 18px; height: 18px; border-radius: 999px; flex: none;
-  background: var(--navy); color: #fff;
-  font-size: 8.5px; font-weight: 600; font-style: normal;
-  display: inline-flex; align-items: center; justify-content: center;
-}
-.qe-who .unowned { color: var(--red-deep); font-weight: 500; }
+.qe-week-sel:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .qe-warn {
-  margin: 0; padding: 10px 20px; font-size: 11.5px; line-height: 1.5;
-  background: var(--amber-subtle); color: var(--amber-deep);
+  margin: 4px 20px 12px; padding: 10px 14px; font-size: 13.5px; line-height: 1.5;
+  border-radius: var(--radius-md); background: var(--amber-subtle); color: var(--ink);
 }
 .qe-warn a { color: inherit; font-weight: 600; }
-.qe-more {
-  display: block; padding: 11px 20px; border-top: 1px solid var(--pearl);
-  font-size: 12px; font-weight: 500; color: var(--slate); text-decoration: none;
-}
-.qe-more:hover { color: var(--accent); background: var(--ivory); }
 
 /* ---------- forms / admin ---------- */
 .panel { background: #fff; border: 1px solid var(--cloud); border-radius: var(--radius-lg); box-shadow: var(--shadow-card); padding: 20px 22px; margin-bottom: 20px; }
@@ -1426,22 +1523,20 @@ a.mname:hover, a.ck-nm:hover, .act-name a:hover { color: var(--accent); }
 
 /* ---------- board filters ----------
    The four questions people bring to the board, as one row of chips. */
-.gfilters { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.gfilters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
 .gf {
-  font-family: inherit; font-size: 12px; font-weight: 500;
-  padding: 5px 13px; border-radius: 999px; cursor: pointer;
-  border: 1px solid var(--cloud); background: #fff; color: var(--slate);
+  font-family: inherit; font-size: 13px; font-weight: 500;
+  height: 32px; padding: 0 14px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--mist); background: #fff; color: var(--ink-light);
   transition: background 160ms var(--ease), color 160ms var(--ease),
               border-color 160ms var(--ease);
 }
-.gf:hover { border-color: var(--mist); color: var(--ink); }
+.gf:hover { border-color: var(--slate); color: var(--ink); }
 .gf:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .gf.on { background: var(--navy); border-color: var(--navy); color: #fff; }
-.gf-count { font-size: 11.5px; color: var(--silver); margin-left: 4px; }
-/* Export sits at the row's far end: findable, not another filter chip. */
-.gf-export { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--slate);
-  text-decoration: none; padding: 5px 4px; }
-.gf-export:hover, .gf-export:focus-visible { color: var(--accent); text-decoration: underline; }
+.gf-count { font-size: 12px; color: var(--slate); margin-left: 4px; }
+/* "Show only:" is the phone's label; a computer has "All" to say it. */
+.gf-lbl { display: none; font-size: 13px; color: var(--slate); }
 
 /* ---------- state is never colour alone ----------
    Red carries a corner notch (top right), yellow a short bar along the bottom
@@ -1479,10 +1574,12 @@ th.pin-group {
   padding: 8px 8px 2px; border-bottom: none; border-left: 1px solid var(--pearl);
 }
 th.subtotal.head {
-  font-size: 10px; font-weight: 500; color: var(--mist);
-  padding: 2px 8px 6px; background: var(--ivory);
+  font-size: 12px; font-weight: 500; color: var(--slate); line-height: 1.35;
+  padding: 10px 8px 8px; background: var(--ivory); vertical-align: bottom;
   border-bottom: 1px solid var(--pearl); white-space: nowrap;
 }
+th.subtotal.head .h, th.subtotal.head .d { display: block; }
+th.subtotal.head .d { font-size: 11px; }
 th.subtotal.first, td.subtotal.first { border-left: 1px solid var(--pearl); }
 
 /* ---------- targets, with the evidence on the row ----------
@@ -2085,4 +2182,103 @@ dialog.ceo-dlg { width: 520px; }
   /* On a phone the week gets its own line, so the dot would start it. */
   .cu-sep { display: none; }
   .cu-row .cu-wk { display: block; margin-top: 2px; font-size: 13px; }
+}
+
+/* === UX rework: C board, navigation & quick edit phone === */
+/* At the END on purpose: it overrides the rail, grid and dialog rules above,
+   and at equal specificity the later rule wins (CLAUDE.md). */
+@media (max-width: 760px) {
+  /* The rail becomes a bottom tab bar with words: Board, My numbers, More.
+     An icon-only strip was a memory test; words are not. */
+  .sidenav {
+    top: auto; bottom: 0; left: 0; right: 0; width: auto; height: auto;
+    flex-direction: row; padding: 0 0 env(safe-area-inset-bottom);
+    background: #fff; border-top: 1px solid var(--cloud);
+    box-shadow: 0 -2px 8px rgba(15,26,46,0.05);
+  }
+  .sidenav .logo, .sidenav .grow, .sidenav .nav-desk, .nav-group { display: none; }
+  .sidenav nav { flex: 1; flex-direction: row; gap: 0; }
+  .sidenav .nav-item,
+  .sidenav .nav-item.nav-more {
+    flex: 1; display: flex; flex-direction: column; justify-content: center;
+    align-items: center; gap: 3px; height: 64px; padding: 0; position: relative;
+    border-radius: 0; color: var(--slate); background: none;
+    font-size: 12px; font-weight: 600; text-align: center;
+  }
+  .sidenav .nav-item > span:not(.nav-badge) {
+    display: block; flex: none; overflow: visible;
+  }
+  /* After the rule above, and one class stronger: CEO metrics, Admin,
+     Account and Sign out live in the More sheet on a phone. */
+  .sidenav .nav-item.nav-desk { display: none; }
+  .sidenav .nav-item svg { width: 22px; height: 22px; }
+  .sidenav .nav-item:hover { background: var(--ivory); color: var(--navy); }
+  .sidenav .nav-item.active {
+    color: var(--navy); background: none; box-shadow: inset 0 3px 0 var(--accent);
+  }
+  .sidenav .nav-badge {
+    position: absolute; top: 7px; left: 50%; right: auto; margin-left: 5px;
+    min-width: 18px; height: 18px; padding: 0 5px;
+    font-size: 11px; line-height: 18px; color: var(--navy-deep);
+  }
+  .page { padding: 16px 12px calc(88px + env(safe-area-inset-bottom)); }
+  /* Showing the board on a TV is not a phone job, and the button would sit
+     on the tab bar. */
+  .fab { display: none; }
+
+  /* Board: name, last week and this week. Older weeks, month totals, the
+     goal and the trend are one tap away on the number's own page. */
+  .page-head h1 { font-size: 22px; }
+  .lede-line { font-size: 17px; }
+  table.grid .wk-old, table.grid .col-sum,
+  table.grid .col-goal, table.grid .col-trend { display: none; }
+  th.metric-col, td.metric-cell {
+    position: static; min-width: 0; max-width: none; width: 48%;
+    padding: 10px 6px 10px 14px; border-right: none;
+  }
+  table.grid { table-layout: fixed; }
+  th.wk { min-width: 0; padding: 8px 2px; }
+  th.wk.due { min-width: 0; width: 30%; }
+  th.wk .h { font-size: 12px; }
+  th.wk .sofar { display: none; }
+  td.cell { min-width: 0; height: 52px; padding: 6px 2px; }
+  td.cell .vchip { font-size: 12.5px; }
+  td.metric-cell .mname { font-size: 14px; }
+  .badge-streak, .badge-131 { font-size: 10.5px; }
+  /* No pencil column on a phone: the cells are the tap targets, and a
+     missing number of yours is a 44px "Add" button. */
+  table.grid .mpen { display: none; }
+  .vadd {
+    min-width: 84px; height: 44px; padding: 0 10px; border-radius: var(--radius-md);
+    border-color: var(--accent-ink); color: var(--accent-ink);
+  }
+  .vadd svg { color: var(--accent-ink); width: 15px; height: 15px; }
+  .vadd-d { display: none; }
+  .vadd-p { display: inline; }
+  td.cell.due-week .vchip.notin { font-size: 11.5px; padding: 3px 6px; }
+
+  /* Filters: two, with words, and big enough for a thumb. */
+  .gf-wide { display: none; }
+  .gf-lbl { display: inline; }
+  .gf { height: 44px; padding: 0 18px; font-size: 14px; border-radius: 22px; }
+
+  /* Needs you: one column, 44px buttons. */
+  .needs-grid { grid-template-columns: 1fr; }
+  .need-why { display: none; }
+  .need-do { height: 44px; padding: 0 16px; font-size: 14px; }
+  .needs-more { width: 100%; height: 44px; font-size: 14px; }
+
+  /* The quick editor is a bottom sheet: the thumb is at the bottom. */
+  dialog.qe {
+    width: 100%; max-width: 100%; margin: auto 0 0; max-height: 92vh;
+    border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom);
+  }
+  dialog.qe .qe-grip { display: block; margin-top: 8px; }
+  .qe-head { padding-top: 6px; }
+  .qe-foot { padding-bottom: 18px; }
+  .qe-week-sel { min-height: 44px; }
+
+  .toast-mount { left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom));
+    transform: none; }
+  .toast { max-width: none; }
 }

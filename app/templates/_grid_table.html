@@ -1,84 +1,87 @@
 {% from "_icons.html" import icon %}
 {% from "_cell.html" import cell_td %}
 
-{# Filters are the four questions people actually bring to this board. Applied
-   in the browser: the rows are already here, and a round trip to hide some of
-   them would cost a page load and lose the scroll position. #}
-{% macro grid_filters(vm) %}
-<div class="gfilters" id="gfilters" role="group" aria-label="Filter metrics">
-  <button class="gf on" data-gf="all" aria-pressed="true">All</button>
-  <button class="gf" data-gf="red" aria-pressed="false">Only reds</button>
-  <button class="gf" data-gf="mine" aria-pressed="false">Only mine</button>
-  <button class="gf" data-gf="key" aria-pressed="false">&#9733; Key</button>
-  <button class="gf" data-gf="missing" aria-pressed="false">Needs a number</button>
+{# Filters are the questions people bring to this board. Applied in the
+   browser: the rows are already here, and a round trip to hide some of them
+   would cost a page load and lose the scroll position. A phone keeps two -
+   Mine and Not in yet - and tapping the one that is on turns it off. #}
+{% macro grid_filters(mine=true) %}
+<div class="gfilters" id="gfilters" role="group" aria-label="Show only some numbers">
+  <span class="gf-lbl">Show only:</span>
+  <button type="button" class="gf on gf-wide" data-gf="all" aria-pressed="true">All</button>
+  {% if mine %}<button type="button" class="gf" data-gf="mine" aria-pressed="false">Mine</button>{% endif %}
+  <button type="button" class="gf gf-wide" data-gf="red" aria-pressed="false">Red</button>
+  <button type="button" class="gf gf-wide" data-gf="key" aria-pressed="false">Key numbers</button>
+  <button type="button" class="gf" data-gf="missing" aria-pressed="false">Not in yet</button>
   <span class="gf-count" id="gf-count" hidden></span>
-  {# The whole window as rows, filters or not - the same weeks, sections and
-     colours as this board (GET /export.csv). #}
-  <a class="gf-export" href="/export.csv" download>Export CSV</a>
 </div>
 {% endmacro %}
 
+{# Whether a person may change this row from the board. A Slack-link session
+   may change only its own numbers (and the routes say the same). #}
+{% macro _row_editable(row, b) -%}
+{{- '1' if b.can_edit and (not b.limited or (b.actor_id is not none and row.dri_user_id == b.actor_id)) else '' -}}
+{%- endmacro %}
+
 {# One row of the board, extracted so a save can re-render exactly it.
-   The unit of change is the ROW, not the cell: a new number moves the state
-   dot, the month subtotal, Actual, the sparkline and the 1-3-1 badge as well
-   as the cell you typed in, and a swap that returned only the cell left the
-   other five reading yesterday's answer until a reload. #}
-{% macro metric_row(vm, row, editable, actor_id, oob=false) %}
+   The unit of change is the ROW, not the cell: a new number moves the last
+   week chip, the month total, the trend and the streak badge as well as the
+   cell you typed in. `b` is the board context (grid.board_ctx in main.py). #}
+{% macro metric_row(vm, row, b, show_sum=true, oob=false, saved=false) %}
+{% set editable = _row_editable(row, b) == '1' %}
 <tr id="mrow-{{ row.metric_id }}"{% if oob %} hx-swap-oob="true"{% endif %}
+    {%- if saved %} class="just-saved"{% endif %}
     data-state="{{ row.last_state }}"
-    data-mine="{{ '1' if actor_id is not none and row.dri_user_id == actor_id else '0' }}"
+    data-mine="{{ '1' if b.actor_id is not none and row.dri_user_id == b.actor_id else '0' }}"
     data-key="{{ '1' if row.is_key else '0' }}">
   <td class="metric-cell">
     <div class="mrow {% if row.is_key %}key{% endif %}">
-      <span class="dot {{ row.last_state }}"></span>
-      <a class="mname" href="/m/{{ row.metric_id }}">{{ row.name }}</a>
-      {% if row.is_key %}<span class="keymark" title="Leading indicator">&#9733;</span>{% endif %}
-      {% if row.escalation >= 1 %}
-        {% if editable %}
-        <a class="badge-131 {% if row.has_131 %}filed{% endif %}"
-           href="/131/{{ row.metric_id }}/{{ row.latest_131_week }}">
-           {% if row.has_131 %}1-3-1 filed{% else %}1-3-1 due{% endif %}{% if row.escalation >= 2 %} &middot; wk {{ row.red_streak }}{% endif %}</a>
-        {% else %}
-        <span class="badge-131 {% if row.has_131 %}filed{% endif %}">
-           {% if row.has_131 %}1-3-1 filed{% else %}1-3-1 due{% endif %}{% if row.escalation >= 2 %} &middot; wk {{ row.red_streak }}{% endif %}</span>
-        {% endif %}
-      {% endif %}
-      {# The board's own write affordance. Clicking a cell has always opened an
-         editor, but nothing on the page said so, and a 50px cell is not a
-         touch target - so the number people came here to change was the one
-         thing the board did not offer. The pencil sits in the metric column,
-         which is sticky, so it stays reachable however far the weeks are
-         scrolled. #}
+      <div class="mtext">
+        <div class="mline">
+          <a class="mname" href="/m/{{ row.metric_id }}">{{ row.name }}</a>
+          {%- if row.is_key %} <span class="keymark" title="Key number" aria-label="Key number">&#9733;</span>{% endif %}
+          {% if b.oto_on and row.escalation >= 1 and row.last_state == 'red' %}
+            <a class="badge-131 {% if row.has_131 %}filed{% endif %}"
+               href="/131/{{ row.metric_id }}/{{ row.latest_131_week }}">
+               {%- if row.has_131 %}1-3-1 written{% else %}1-3-1 needed{% endif %}</a>
+          {% endif %}
+          {% if row.red_streak >= 2 and row.last_state == 'red' %}
+            <span class="badge-streak">Red {{ row.red_streak }} weeks in a row</span>
+          {% endif %}
+        </div>
+        {# Accountability is the methodology: the owner on every row. #}
+        <div class="mdri">
+          {%- if row.dri_name != '-' %}{{ row.dri_name }}
+            {%- if row.dri_user_id in b.out_ids %} <span class="out-tag" title="Reminders are paused">Out</span>{% endif %}
+          {%- else %}<span class="unowned">No owner yet</span>{% endif %}
+        </div>
+      </div>
+      {# The pencil: always faintly there, so a mouse user sees the board is
+         writable without hovering for it. Same dialog a cell click opens. #}
       {% if editable %}
       <button type="button" class="mpen"
               hx-get="/quick/{{ row.metric_id }}"
               hx-target="#quickedit" hx-swap="innerHTML"
-              aria-label="Update {{ row.name }}" title="Update this number">
+              aria-label="Change {{ row.name }}" title="Change this number">
         {{ icon('pencil') }}</button>
       {% endif %}
     </div>
-    {# Accountability is the methodology; it used to be the quietest
-       thing on the row. Same treatment the TV gives it. #}
-    <div class="mdri">
-      {%- if row.dri_name != '-' %}<i class="av">{{ row.dri_name | initials }}</i>{{ row.dri_name }}
-      {%- else %}<span class="unowned">no owner</span>{% endif %}
-    </div>
   </td>
-  {% set cell_i = namespace(v=0) %}
-  {% for band in vm.bands %}
-    {% for w in band.weeks %}
-      {{ cell_td(row, row.cells[cell_i.v], editable, vm.last_closed) }}
-      {% set cell_i.v = cell_i.v + 1 %}
-    {% endfor %}
+  {% for c in row.cells %}
+    {{ cell_td(row, c, editable, vm.last_closed) }}
   {% endfor %}
+  {% if show_sum %}
   {% for band in vm.bands %}
     {% set sub = row.band_subtotals[loop.index0] %}
-    <td class="subtotal {% if loop.first %}first{% endif %}">{{ sub if sub is not none else '' }}</td>
+    <td class="subtotal col-sum {% if loop.first %}first{% endif %}">{{ sub if sub is not none else '' }}</td>
   {% endfor %}
-  <td class="pin target">{{ row.target_display }}</td>
-  <td class="pin actual">{{ row.actual_display }}</td>
-  <td class="pin">
-    <span class="spark">
+  {% endif %}
+  <td class="pin target col-goal">
+    {%- if row.metric_type == 'status' %}{{ {'G': 'Green'}.get(row.target_display, row.target_display) }}
+    {%- else %}{{ row.target_display if row.target_display != '-' else '' }}{% endif -%}
+  </td>
+  <td class="pin col-trend">
+    <span class="spark" aria-hidden="true">
       {% for s in row.spark %}
         {% if s.pct is not none %}<i class="bar {{ s.state }}" style="height:{{ (s.pct * 0.22) | round(0, 'floor') | int + 4 }}px"></i>
         {% else %}<i class="{{ s.state }}"></i>{% endif %}
@@ -88,15 +91,32 @@
 </tr>
 {% endmacro %}
 
-{% macro grid_tables(vm, editable=false, actor_id=none, can_add=false) %}
+{# Month columns are shown for a section with any number in it; a roster of
+   Green/Yellow/Red has nothing to add up. The label follows how its numbers
+   roll up: a count is totalled, a point-in-time number (MRR) averaged. #}
+{% macro sum_label(section) -%}
+{%- set ups = section.rows | rejectattr('metric_type', 'equalto', 'status') | map(attribute='rollup') | list -%}
+{%- if ups and ups | select('equalto', 'average') | list | length == ups | length -%}Month avg
+{%- elif ups | select('equalto', 'average') | list -%}Month
+{%- else -%}Month total{%- endif -%}
+{%- endmacro %}
+
+{% macro show_sum(section) -%}
+{{- '1' if section.rows | rejectattr('metric_type', 'equalto', 'status') | list else '' -}}
+{%- endmacro %}
+
+{% macro grid_tables(vm, can_edit=false, limited=false, actor_id=none, out_ids=(), oto_on=false, can_add=false) %}
+{% set b = {'can_edit': can_edit, 'limited': limited, 'actor_id': actor_id,
+            'out_ids': out_ids, 'oto_on': oto_on} %}
 {% for section in vm.sections %}
+{% set sums = show_sum(section) == '1' %}
 <div class="card" data-section>
   <div class="section-head">
     <span class="icon">{{ icon(section.icon) }}</span>
     <h2>{{ section.name }}</h2>
-    {# A roster (every row R/Y/G) grows a row at a time, and the board is where
-       people look for the place to do it. Admin-only, and never in demo mode:
-       the link carries a section id from the REAL db. #}
+    {# A roster (every row Green/Yellow/Red) grows a row at a time, and the
+       board is where people look for the place to do it. Admin-only, and
+       never in screenshot mode: the link carries a section id from the REAL db. #}
     {% if can_add and section.rows and section.rows|rejectattr('metric_type', 'equalto', 'status')|list|length == 0 %}
     <a class="section-add" href="/admin/metrics?add={{ section.id }}#sec-{{ section.id }}">+ Add {{ 'client' if 'client' in section.name|lower else 'row' }}</a>
     {% endif %}
@@ -105,36 +125,28 @@
     <table class="grid">
       <thead>
         <tr>
-          <th class="metric-col" rowspan="2">Metric / owner</th>
-          {% for band in vm.bands %}
-          <th class="band {% if band.weeks[-1] == vm.current_week %}current-month{% endif %}"
-              colspan="{{ band.weeks|length }}">{{ band.label }} {{ band.year }}</th>
+          <th class="metric-col" scope="col">Number / Owner</th>
+          {% for w in vm.weeks %}
+            {% if w == vm.last_closed %}
+            <th class="wk due" scope="col"><span class="h">Last week</span><span class="d">{{ w | short_date }}</span></th>
+            {% elif w == vm.current_week %}
+            <th class="wk current" scope="col"><span class="h">This week<span class="sofar"> (so far)</span></span><span class="d">{{ w | short_date }}</span></th>
+            {% else %}
+            <th class="wk wk-old" scope="col">{{ w | short_date }}</th>
+            {% endif %}
           {% endfor %}
-          {# Month subtotals used to sit BETWEEN week columns - a non-time-series
-             value inserted into a time series, breaking the horizontal scan
-             every fourth column. They belong with the other summary numbers. #}
-          <th class="pin-group" colspan="{{ vm.bands|length }}">Month total</th>
-          <th class="pin" rowspan="2">Target</th>
-          <th class="pin" rowspan="2">Actual</th>
-          <th class="pin" rowspan="2">Trend</th>
-        </tr>
-        <tr>
+          {% if sums %}
           {% for band in vm.bands %}
-            {% for w in band.weeks %}
-            <th class="wk {% if w == vm.last_closed %}due{% elif w == vm.current_week %}current{% elif w >= vm.last_closed %}hot{% endif %}">
-              {{ w | qlabel }}
-              <span class="d">{{ w.strftime('%b %-d') }}</span>
-            </th>
-            {% endfor %}
+          <th class="subtotal head col-sum {% if loop.first %}first{% endif %}" scope="col"><span class="h">{{ sum_label(section) }}</span><span class="d">{{ band.label | title }}</span></th>
           {% endfor %}
-          {% for band in vm.bands %}
-          <th class="subtotal head {% if loop.first %}first{% endif %}">{{ band.label }}</th>
-          {% endfor %}
+          {% endif %}
+          <th class="pin col-goal" scope="col">Goal</th>
+          <th class="pin col-trend" scope="col">Trend</th>
         </tr>
       </thead>
       <tbody>
         {% for row in section.rows %}
-        {{ metric_row(vm, row, editable, actor_id) }}
+        {{ metric_row(vm, row, b, show_sum=sums) }}
         {% endfor %}
       </tbody>
     </table>
@@ -149,7 +161,7 @@
   var count = document.getElementById("gf-count");
   /* Re-queried on every apply, never cached: a save swaps its <tr> out for a
      freshly rendered one, and a cached list would keep filtering the detached
-     element while the replacement stayed visible under "Only reds". */
+     element while the replacement stayed visible under "Red". */
   function allRows() {
     return Array.prototype.slice.call(
       document.querySelectorAll("tbody tr[data-state]"));
@@ -161,8 +173,8 @@
     red: function (r) { return r.dataset.state === "red"; },
     mine: function (r) { return r.dataset.mine === "1"; },
     key: function (r) { return r.dataset.key === "1"; },
-    /* "Needs a number" is both states that mean nothing was reported: stale is
-       past the deadline, pending is not yet - both are still owed. */
+    /* "Not in yet" is both states that mean nothing was reported: late is
+       past the deadline, not in yet is before it - both are still owed. */
     missing: function (r) {
       return r.dataset.state === "stale" || r.dataset.state === "pending";
     }
@@ -191,21 +203,32 @@
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
     count.hidden = active === "all";
-    count.textContent = shown + " of " + rows.length +
-      (shown === 1 ? " metric" : " metrics");
+    count.textContent = shown + " of " + rows.length;
   }
 
   bar.addEventListener("click", function (e) {
     var b = e.target.closest(".gf");
-    if (b) apply(b.dataset.gf);
+    if (!b) return;
+    /* Tapping the filter that is on turns it off: on a phone there is no
+       "All" chip to go back to. */
+    apply(b.dataset.gf === active ? "all" : b.dataset.gf);
   });
   /* A number saved under a filter can change whether its row still belongs
-     there - entering the missing one takes it out of "Needs a number". */
+     there - adding the missing one takes it out of "Not in yet". */
   document.body.addEventListener("htmx:afterSwap", function () {
     if (active !== "all") apply(active);
   });
 })();
 
+/* "Show N more" under the Needs you cards. Re-reads the cards each time: a
+   save re-renders the whole block, collapsed again. */
+function needsToggle(btn) {
+  var extra = document.querySelectorAll("#needs-grid [data-extra]");
+  var open = btn.getAttribute("aria-expanded") === "true";
+  extra.forEach(function (c) { c.hidden = open; });
+  btn.setAttribute("aria-expanded", open ? "false" : "true");
+  btn.textContent = open ? "Show " + btn.dataset.more + " more" : "Show fewer";
+}
 </script>
 {% include "_quick_edit_js.html" %}
 {% endmacro %}

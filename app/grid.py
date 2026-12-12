@@ -616,6 +616,146 @@ def build_actions(con: sqlite3.Connection, vm: GridVM) -> list[ActionItem]:
     return actions
 
 
+# ------------------------------------------------- the board page's own layer
+def board_weeks(con: sqlite3.Connection, now: datetime) -> list[date]:
+    """The weeks the board shows, the same window build_grid draws. The quick
+    editor must offer every one of them: a cell click names its week, and a
+    week the dialog cannot offer would silently open a different one."""
+    from .db import get_setting
+    today = now.astimezone(wk.BUSINESS_TZ).date()
+    try:
+        months = clamp_display_months(int(get_setting(con, "display_months", "2")))
+    except (TypeError, ValueError):
+        months = 2
+    return wk.window_weeks(today, months=months) or [wk.monday_of(today)]
+
+
+def short_date(d: date) -> str:
+    """'Nov 30' - the one way staff screens name a week."""
+    return f"{d.strftime('%b')} {d.day}"
+
+
+@dataclass
+class Lede:
+    """The board's one sentence, as counts over last week's states."""
+    week: date
+    total: int
+    on_goal: int
+    red: int
+    not_in: int       # pending: before the Wednesday deadline
+    late: int         # stale: after it
+    need_131: int     # only read when the 1-3-1 is switched on
+
+
+def build_lede(vm: GridVM, oto_on: bool = False) -> Lede:
+    s = vm.summary
+    total = s.green + s.yellow + s.red + s.stale + s.pending + s.other
+    need = 0
+    if oto_on:
+        need = sum(1 for sec in vm.sections for r in sec.rows
+                   if r.red_streak >= 1 and r.last_state == "red" and not r.has_131)
+    return Lede(week=vm.last_closed, total=total, on_goal=s.green, red=s.red,
+                not_in=s.pending, late=s.stale, need_131=need)
+
+
+# The 1-3-1 ladder in plain words, for when the 1-3-1 is switched on.
+OTO_STEP = {
+    1: "Write a 1-3-1 before the team meeting.",
+    2: "Talk 1-on-1 for 15 minutes this week.",
+    3: "Time for a bigger talk about this number.",
+}
+
+
+@dataclass
+class NeedCard:
+    """One "Needs you" card: a number that went red, or one not in yet."""
+    kind: str            # 'red' | 'notin' | 'late'
+    metric_id: int
+    name: str
+    week: date           # last week - the week the card is about
+    value_display: str   # '-' when nothing came in
+    goal_display: str    # '' when there is no goal
+    why: str             # one short sentence
+    owner_name: str
+    owner_first: str
+    mine: bool
+    owner_out: bool      # the owner paused their reminders
+    action: str          # 'add' | 'see' | 'oto' | 'wait'
+    action_label: str
+    action_href: str = ""
+    oto_step: str = ""
+
+
+def _status_word(v) -> str:
+    return {"G": "Green", "Y": "Yellow", "R": "Red"}.get(v, v or "")
+
+
+def build_needs(vm: GridVM, actor_id: Optional[int], *, oto_on: bool = False,
+                can_edit: bool = False, out_ids: frozenset = frozenset()
+                ) -> list[NeedCard]:
+    """The board's "Needs you" cards, for ONE viewer.
+
+    Reads the GridVM already built, never a second query, so a card cannot
+    disagree with the row under it. Only last week counts: a red number, or a
+    number not in yet (Late once the Wednesday deadline passed). The viewer's
+    own cards come first - the person reading is the one who can act - then
+    red before missing, then by name. The order never reads the clock, so a
+    card does not move between two loads of the same board.
+
+    Each card carries the one thing to do about it: your missing number gets
+    "Add it", someone else's says who it is waiting on, and a red number links
+    to its page. With the 1-3-1 switched on, a red card says today's step."""
+    cards: list[NeedCard] = []
+    for section in vm.sections:
+        for row in section.rows:
+            closed = next((c for c in row.cells if c.week == vm.last_closed), None)
+            if closed is None:
+                continue
+            mine = actor_id is not None and row.dri_user_id == actor_id
+            first = row.dri_name.split()[0] if row.dri_name != "-" else ""
+            out = row.dri_user_id in out_ids if row.dri_user_id is not None else False
+            goal = row.target_display if row.target_display != "-" else ""
+            if row.metric_type == "status":
+                goal = _status_word(goal)
+            common = dict(metric_id=row.metric_id, name=row.name, week=vm.last_closed,
+                          goal_display=goal, owner_name=row.dri_name,
+                          owner_first=first, mine=mine, owner_out=out)
+            if row.last_state == "red":
+                n = row.red_streak
+                why = (f"Red {n} weeks in a row." if n >= 2 else "Went red last week.")
+                value = (_status_word(closed.raw) if row.metric_type == "status"
+                         else (closed.display or "Red"))
+                card = NeedCard(kind="red", value_display=value, why=why,
+                                action="see", action_label="See why",
+                                action_href=f"/m/{row.metric_id}", **common)
+                if oto_on and n >= 1:
+                    card.action = "oto"
+                    card.oto_step = OTO_STEP[min(n, 3)]
+                    if row.has_131:
+                        card.oto_step = "The 1-3-1 is written. Talk it through at the meeting."
+                        card.action_label = "See the 1-3-1"
+                    elif mine and can_edit:
+                        card.action_label = "Write the 1-3-1"
+                    else:
+                        card.action_label = "See the 1-3-1"
+                    card.action_href = f"/131/{row.metric_id}/{vm.last_closed.isoformat()}"
+                cards.append(card)
+            elif row.last_state in ("pending", "stale"):
+                kind = "notin" if row.last_state == "pending" else "late"
+                why = f"No number for the week of {short_date(vm.last_closed)}."
+                if mine and can_edit:
+                    action, label = "add", "Add it"
+                elif first:
+                    action = "wait"
+                    label = f"{first} is out" if out else f"Waiting on {first}"
+                else:
+                    action, label = "wait", "No owner yet"
+                cards.append(NeedCard(kind=kind, value_display="\u2013", why=why,
+                                      action=action, action_label=label, **common))
+    cards.sort(key=lambda c: (not c.mine, c.kind != "red", c.name.lower()))
+    return cards
+
+
 def _board_rows(con: sqlite3.Connection, vm: GridVM) -> list[BoardRow]:
     """The GridVM's rows as BoardRows: latest number, state, spark, target.
     Shared by build_tv and ceo_rows so a tile can never read differently from

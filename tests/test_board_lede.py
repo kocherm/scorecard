@@ -60,33 +60,53 @@ def env(tmp_path, monkeypatch):
     return client
 
 
+def squash(html: str) -> str:
+    return " ".join(html.split())
+
+
 def test_board_opens_with_a_sentence_not_a_counter_strip(env):
     r = env.get("/")
-    assert "lede-line" in r.text and "on target" in r.text
-    assert "1 of 3" in r.text
+    body = squash(r.text)
+    assert "lede-line" in body and "on goal" in body
+    assert "Last week: <b" in body and "1 of 3</b> on goal" in body
     assert 'class="stat green"' not in r.text     # the five boxes are gone
+    # No quarter-week codes on a staff screen.
+    assert wk.quarter_label(due_week()) not in r.text
+    d = due_week()
+    assert f"Last week ({d.strftime('%b')} {d.day})" in r.text
 
 
-def test_act_cards_carry_the_owner_and_the_next_step(env):
+def test_needs_you_cards_carry_the_owner_and_one_thing_to_do(env):
     r = env.get("/")
-    assert 'class="acts"' in r.text and "Act on this" in r.text
-    assert "Red Metric" in r.text and "RED WK 3" in r.text
-    assert f"/131/1/{due_week().isoformat()}" in r.text   # the button, not a label
-    assert "Green Metric" not in r.text.split('class="acts"')[1].split("</section>")[0]
+    assert 'class="needs"' in r.text and "Needs you" in r.text
+    assert "Act on this" not in r.text
+    cards = r.text.split('class="needs"')[1].split("</section>")[0]
+    assert "Red Metric" in cards and "Red 3 weeks in a row." in cards
+    assert 'href="/m/1"' in cards and "See why" in cards
+    assert "Green Metric" not in cards
+    # The 1-3-1 is off by default: no 1-3-1 words anywhere on the board.
+    assert "1-3-1" not in r.text
 
 
 def test_escalation_and_reporting_are_counted_as_separate_axes(env):
-    """A red streak survives a week with no number, so the two clauses overlap
-    by design - the sentence must not add them into a bogus total."""
+    """A red streak survives a week with no number; the card then asks for the
+    number, and the sentence never adds the two into a bogus total."""
     with dbm.get_db() as con:
         con.execute("DELETE FROM entries WHERE metric_id=1 AND week_start=?",
                     (due_week().isoformat(),))
-    r = env.get("/")
-    assert "RED WK 2" in r.text          # still escalating, though nothing came in
-    # Whether an unreported week reads as "never came in" or "still due" depends
-    # on the staleness deadline (Wed 08:00), so accept either - the point is that
-    # the same metric is counted on BOTH axes at once.
-    assert ("never came in" in r.text) or ("still due" in r.text)
+    body = squash(env.get("/").text)
+    # Not in yet before the Wednesday deadline, Late after: accept either.
+    assert ("not in yet" in body) or ("late" in body)
+    assert "Add it" in body     # the admin owns it, so the card has a button
+
+
+def test_with_the_1_3_1_on_red_cards_say_todays_step(env):
+    with dbm.get_db() as con:
+        dbm.set_setting(con, "oto_enabled", "1")
+    body = squash(env.get("/").text)
+    assert "Time for a bigger talk about this number." in body  # red week 3
+    assert f"/131/1/{due_week().isoformat()}" in body
+    assert "need a 1-3-1" in body or "needs a 1-3-1" in body
 
 
 # ---------------------------------------------------------------- grid shape
@@ -101,10 +121,12 @@ def test_month_totals_sit_outside_the_timeline(env):
         assert r.rindex('class="cell') < r.index('class="subtotal ')
 
 
-def test_the_due_week_column_is_marked_for_emphasis(env):
+def test_last_week_column_is_marked_for_emphasis(env):
     body = env.get("/").text
-    assert 'class="wk due"' in body
+    assert 'class="wk due"' in body and ">Last week<" in body
     assert "due-week" in body
+    assert "This week<span class=\"sofar\"> (so far)</span>" in body
+    assert ">Actual<" not in body and ">Goal<" in body
 
 
 def test_rows_carry_what_the_filters_need(env):
@@ -116,5 +138,4 @@ def test_rows_carry_what_the_filters_need(env):
 
 def test_owner_is_named_on_every_row(env):
     body = env.get("/").text
-    assert 'class="mdri"' in body
-    assert "no owner" in body or 'class="av"' in body
+    assert 'class="mdri"' in body and "Boss" in body.split('class="mdri"')[1][:80]

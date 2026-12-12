@@ -108,9 +108,13 @@ def test_htmx_refusal_navigates_instead_of_swapping_the_login_form(env):
 
 def test_board_edits_are_outside_the_link_scope(env):
     c = via_link(env, uid=2)  # an editor, not just admins
-    assert bounced(c.get("/quick/2", follow_redirects=False))
-    assert bounced(c.post(f"/cell/2/{due_week()}", data={"value": "3"},
+    # Someone else's number (metric 1 belongs to the admin): never from a link.
+    assert bounced(c.get("/quick/1", follow_redirects=False))
+    assert bounced(c.post(f"/quick/1/{due_week()}", data={"value": "3"},
                           follow_redirects=False))
+    # The inline cell editor is gone; cells open the quick editor instead.
+    assert c.post(f"/cell/2/{due_week()}", data={"value": "3"},
+                  follow_redirects=False).status_code in (303, 404)
 
 
 def test_one_three_one_only_for_a_metric_you_own(env):
