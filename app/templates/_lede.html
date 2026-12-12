@@ -1,69 +1,68 @@
 {# The board's first two layers.
 
-   Layer 1 is a sentence, not a row of counters: five boxes reading 3/2/1/4 and
-   a legend made the reader do the counting AND the interpreting, and buried
-   the one line that matters - who is red, who never reported - at 10.5px
-   inside the fifth box.
+   Layer 1 is one sentence about last week, not a row of counters: boxes
+   reading 3/2/1/4 made the reader do the counting AND the interpreting.
 
-   Layer 2 is "Act on this", the TV's own view (_view_act.html) brought into
-   the app. Same ActionItem list, same order; here each card carries the button
-   the TV cannot offer. #}
+   Layer 2 is "Needs you" (grid.build_needs): the reader's own cards first,
+   three at most before "Show more", and every card says the one thing to do -
+   a button when the reader can do it, a name when someone else has to. #}
 
-{% macro lede(vm, actions) %}
-{% set s = vm.summary %}
-{% set total = s.green + s.yellow + s.red + s.stale + s.pending + s.other %}
+{% macro lede_block(l, needs, oto_on=false, note="") %}
+{% from "_icons.html" import icon %}
 <div class="lede">
-  {% set unfiled = actions | selectattr('kind', 'equalto', 'red')
-                            | rejectattr('has_131') | list | length %}
   <p class="lede-line">
-    {%- if not total %}Week of {{ vm.last_closed.strftime('%b %-d') }}: nothing on the
-      board yet.
-    {%- else %}Week of {{ vm.last_closed.strftime('%b %-d') }}:
-      <b class="on">{{ s.green }} of {{ total }}</b> on target
-      {%- if s.stale %}, <b class="gone">{{ s.stale }}</b>
-        never came in{% endif %}
-      {%- if s.pending %}, <b class="wait">{{ s.pending }}</b>
-        still due{% endif %}.
-      {#- Escalation is a SEPARATE axis, kept in its own sentence: a red streak
-          survives a missing week on purpose (scoring.consecutive_red_weeks
-          skips stale and pending, so nobody dodges a 1-3-1 by not reporting),
-          which means a metric can be counted both as "never came in" and as
-          needing a 1-3-1. Adding the two clauses together would print a total
-          larger than the number of metrics on the board. -#}
-      {%- if unfiled %} <b class="bad">{{ unfiled }}</b>
-        need{{ 's' if unfiled == 1 }} a 1-3-1.
-      {%- elif s.red %} <b class="bad">{{ s.red }}</b>
-        red, every 1-3-1 filed.
-      {%- elif not s.stale and not s.pending %} Nothing needs a decision today.
-      {%- endif %}
+    {%- if not l.total %}Nothing on the board yet.
+    {%- else %}Last week: <b class="on">{{ l.on_goal }} of {{ l.total }}</b> on goal
+      {%- if l.red %} &middot; <b class="bad">{{ l.red }}</b> red{% endif %}
+      {%- if l.not_in %} &middot; <b class="wait">{{ l.not_in }}</b> not in yet{% endif %}
+      {%- if l.late %} &middot; <b class="gone">{{ l.late }}</b> late{% endif %}
+      {#- Only when the 1-3-1 is switched on. A red streak survives a missing
+          week on purpose, so this is its own clause, never added to the
+          others. -#}
+      {%- if oto_on and l.need_131 %} &middot; <b class="bad">{{ l.need_131 }}</b>
+        need{{ 's' if l.need_131 == 1 }} a 1-3-1{% endif %}
     {%- endif %}
   </p>
 </div>
+{# One quiet line for anyone who cannot change everything they see. A Slack
+   link signs a person in for their OWN numbers only, so the board says that
+   once rather than offering pencils that lead to a password wall. #}
+{% if note %}<p class="board-note">{{ icon('info') }}<span>{{ note }}</span></p>{% endif %}
 
-{% if actions %}
-<section class="acts" aria-label="Act on this">
-  <h2 class="acts-label">Act on this</h2>
-  <div class="acts-grid">
-    {% for a in actions %}
-    <article class="act {{ a.kind }}">
-      <div class="act-badge">{{ a.badge }}</div>
-      <h3 class="act-name"><a href="/m/{{ a.metric_id }}">{{ a.name }}</a></h3>
-      <div class="act-num">
-        {{ a.value_display }}{% if a.target_display != '-' %}<small>vs {{ a.target_display }}</small>{% endif %}
+{% if needs %}
+<section class="needs" aria-labelledby="needs-title">
+  <h2 class="needs-label" id="needs-title">Needs you</h2>
+  <div class="needs-grid" id="needs-grid">
+    {% for c in needs %}
+    <article class="need {{ c.kind }}{% if c.mine %} mine{% endif %}"{% if loop.index > 3 %} data-extra hidden{% endif %}>
+      <div class="need-tags">
+        <span class="tag {{ c.kind }}">{{ {'red': 'Red', 'notin': 'Not in yet', 'late': 'Late'}[c.kind] }}</span>
+        {%- if c.mine %}<span class="tag yours">Yours</span>{% endif %}
       </div>
-      <div class="act-foot">
-        <span class="act-who">
-          {%- if a.initials %}<i class="av">{{ a.initials }}</i>{% endif %}{{ a.dri_name }}
-        </span>
-        {% if a.kind == 'red' %}
-        <a class="act-do" href="/131/{{ a.metric_id }}/{{ a.week }}">{{ 'Review 1-3-1' if a.has_131 else 'File 1-3-1' }} &rarr;</a>
+      <h3 class="need-name"><a href="/m/{{ c.metric_id }}">{{ c.name }}</a></h3>
+      <div class="need-num">{{ c.value_display }}{% if c.goal_display %} <small>Goal {{ c.goal_display }}</small>{% endif %}</div>
+      <p class="need-why">{{ c.oto_step if c.action == 'oto' else c.why }}</p>
+      <div class="need-foot">
+        <span class="need-who">Owner: {{ c.owner_name if c.owner_name != '-' else 'nobody yet' }}{% if c.mine %} (you){% endif %}
+          {%- if c.owner_out %} <span class="out-tag">Out</span>{% endif %}</span>
+        {% if c.action == 'add' %}
+        <button type="button" class="need-do primary"
+                hx-get="/quick/{{ c.metric_id }}?week={{ c.week.isoformat() }}"
+                hx-target="#quickedit" hx-swap="innerHTML"
+                aria-label="Add {{ c.name }} for the week of {{ c.week | short_date }}">Add it &rarr;</button>
+        {% elif c.action in ('see', 'oto') %}
+        <a class="need-do" href="{{ c.action_href }}">{{ c.action_label }} &rarr;</a>
         {% else %}
-        <span class="act-step">{{ a.next_step }}</span>
+        <span class="need-wait">{{ c.action_label }}</span>
         {% endif %}
       </div>
     </article>
     {% endfor %}
   </div>
+  {% if needs | length > 3 %}
+  <button type="button" class="needs-more" data-more="{{ needs | length - 3 }}"
+          aria-controls="needs-grid" aria-expanded="false" onclick="needsToggle(this)">Show {{ needs | length - 3 }} more</button>
+  {% endif %}
 </section>
 {% endif %}
 {% endmacro %}

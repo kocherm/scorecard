@@ -22,6 +22,8 @@ def env(tmp_path, monkeypatch):
 
     with dbm.get_db() as con:
         dbm.init_db(con)
+        # /ceo is admins-only by default; these tests are about the page itself.
+        dbm.set_setting(con, "ceo_visibility", "everyone")
         dbm.set_setting(con, "display_token", "tok")
         con.execute("INSERT INTO sections (id, name, sort_order, is_enabled) VALUES (1,'Money',0,0)")
         for uid, role in ((1, "admin"), (2, "editor"), (3, "viewer")):

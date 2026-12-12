@@ -149,7 +149,7 @@ def test_red_cell_says_what_it_was_compared_with_and_the_streak(env):
     td = _td(html, 1, D)
     hint = "3 vs target 10 (30%) · red · week 2 red in a row"
     assert f'title="{hint}"' in td
-    assert f'aria-label="Calls, {wk.quarter_label(D)}: {hint}"' in td
+    assert f'aria-label="Calls, week of {D.strftime("%b")} {D.day}: {hint}"' in td
     assert "first red week" in _td(html, 1, PREV)
 
 

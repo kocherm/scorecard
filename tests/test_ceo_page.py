@@ -22,6 +22,8 @@ def env(tmp_path, monkeypatch):
 
     with dbm.get_db() as con:
         dbm.init_db(con)
+        # /ceo is admins-only by default; these tests are about the page itself.
+        dbm.set_setting(con, "ceo_visibility", "everyone")
         dbm.set_setting(con, "display_token", "tok")
         con.execute("INSERT INTO sections (id, name, sort_order, is_enabled) VALUES (1,'Sales',0,1)")
         con.execute("INSERT INTO sections (id, name, sort_order, is_enabled) VALUES (2,'Money',1,0)")
@@ -69,7 +71,7 @@ def test_everyone_who_sees_the_board_gets_the_page_and_the_sidebar_entry(env):
     for uid in (1, 2, 3):
         html = env(uid).get("/ceo").text
         assert "<h1>CEO metrics</h1>" in html
-        assert 'href="/ceo" class="nav-item active"' in html
+        assert 'href="/ceo" class="nav-item nav-desk active"' in html
     assert 'href="/ceo" class="nav-item' in env(3).get("/").text
 
 
