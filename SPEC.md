@@ -121,8 +121,8 @@ reconfiguring Slack first.
   the 10s interval - it is counted in missed polls, not wall-clock, so it
   tracks the refresh rate automatically); hard-reloads every 6h to pick up
   deploys.
-  **TV views** (Admin > Settings > TV views): the full board, "Act on this"
-  (the footer's escalations at room-reading size), "Key metrics" (starred
+  **TV views** (Admin > Settings > TV > What the TV shows): the full board,
+  "Needs you" (who owes what, at room-reading size), "Key metrics" (starred
   rows) and "CEO metrics" (below). The TV rotates through the enabled set on
   a server-side clock, skipping any view with nothing to show.
   Status sections (client health) sort worst-first: active red streaks,
