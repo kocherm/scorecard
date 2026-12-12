@@ -246,5 +246,5 @@ def test_a_viewer_can_export_and_an_anonymous_visitor_cannot(env):
     assert env(3).get("/m/1.csv").status_code == 200
     for path in ("/export.csv", "/m/1.csv"):
         r = env(None).get(path, follow_redirects=False)
-        assert r.status_code == 303 and r.headers["location"] == "/login"
+        assert r.status_code == 303 and r.headers["location"].split("?")[0] == "/login"
         assert "text/csv" not in r.headers.get("content-type", "")

@@ -93,7 +93,12 @@
             c.id = b64uToBuf(c.id);
           });
           const cred = await navigator.credentials.get({ publicKey: opts });
-          const done = await post("/login/passkey/finish", serialize(cred));
+          // Where the person was going (login.html data-next). The server
+          // checks it again before using it; the body stays the bare assertion.
+          const next = signInBtn.dataset.next || "";
+          const finish = "/login/passkey/finish" +
+            (next ? "?next=" + encodeURIComponent(next) : "");
+          const done = await post(finish, serialize(cred));
           window.location.assign(done.next || "/");
           return; // leave the button disabled through the navigation
         } catch (err) {

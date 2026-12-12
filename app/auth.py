@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -75,6 +76,22 @@ def session_hash(request: Request) -> Optional[str]:
     return _sha256(token) if token else None
 
 
+def had_session(request: Request, con: sqlite3.Connection) -> bool:
+    """True when this browser carries a session cookie the server issued to an
+    active user - expired or not. The login page uses it to decide whether it
+    may name the metric in next= ("Sign in to see Calls"): a stranger who
+    types /login?next=/m/7 must not be able to read metric names (often client
+    names) off an unauthenticated page, but someone whose session just lapsed
+    could read that page a minute ago."""
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return False
+    return con.execute(
+        "SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id "
+        "WHERE s.token_hash = ? AND u.is_active = 1",
+        (_sha256(token),)).fetchone() is not None
+
+
 def user_from_request(request: Request, con: sqlite3.Connection) -> Optional[sqlite3.Row]:
     token = request.cookies.get(SESSION_COOKIE)
     if not token:
@@ -141,7 +158,7 @@ class RequireRole:
     def __call__(self, request: Request, con: sqlite3.Connection = Depends(db_dep)):
         user = user_from_request(request, con)
         if user is None:
-            raise HTTPException(status_code=303, headers={"Location": "/login"})
+            raise sign_in_required(request)
         if self.ORDER[user["role"]] < self.ORDER[self.role]:
             raise HTTPException(status_code=403, detail="Insufficient role")
         if is_limited(request) and (self.role == "admin"
@@ -150,20 +167,67 @@ class RequireRole:
         return user
 
 
+def _page_path(request: Request) -> Optional[str]:
+    """The page a bounced request was on, to come back to after signing in.
+
+    A plain GET is that page. An htmx request is a FRAGMENT (a cell, the quick
+    editor), so the page is the one htmx reports in HX-Current-URL - landing on
+    a bare fragment after sign-in would be a page with no chrome. Only the path
+    and query are kept, never a host; POST /login checks it again with
+    main._is_local_path before redirecting anywhere."""
+    if request.headers.get("HX-Request"):
+        cur = urlsplit(request.headers.get("HX-Current-URL", ""))
+        path, query = cur.path, cur.query
+    elif request.method in ("GET", "HEAD"):
+        path, query = request.url.path, request.url.query
+    else:
+        return None
+    if not path.startswith("/") or path.startswith("//") or path in ("/login", "/logout"):
+        return None
+    return path + (f"?{query}" if query else "")
+
+
+def sign_in_required(request: Request) -> HTTPException:
+    """No session (or an expired one). A page gets a 303 to /login carrying
+    next=, so the person lands back where they were going. An htmx request
+    gets HX-Redirect instead: htmx follows a 303 inside the XHR and would swap
+    the whole login page into a table cell, and it does not swap a 4xx at all,
+    so the header is what makes the browser navigate. why=expired keys the
+    login banner; the text is never read from the URL."""
+    nxt = _page_path(request)
+    if request.headers.get("HX-Request"):
+        params = {"why": "expired"}
+        if nxt:
+            params["next"] = nxt
+        return HTTPException(status_code=401, detail="Sign in again",
+                             headers={"HX-Redirect": "/login?" + urlencode(params)})
+    loc = "/login" + ("?" + urlencode({"next": nxt}) if nxt and nxt != "/" else "")
+    return HTTPException(status_code=303, headers={"Location": loc})
+
+
 def is_limited(request: Request) -> bool:
     """True when this request rides a check-in-link session (scope 'checkin')."""
     return bool(getattr(request.state, "limited_session", False))
 
 
 # Everything a LIMITED session may reach - deny by default, so a route added
-# tomorrow is refused to a check-in link until someone decides otherwise. The
-# check-in pages and their POSTs, 1-3-1s (the routes additionally insist the
-# metric is yours), and READING the board, the CEO page and metric pages.
+# tomorrow is refused to a check-in link until someone decides otherwise.
+# - the check-in pages and their POSTs (My numbers),
+# - the board pencil for ONE metric (/quick/<id> GET, /quick/<id>/<week> POST)
+#   and 1-3-1s (/131/...): the routes additionally insist the metric is yours
+#   (main._own_metric_if_limited / main._link_session_owns) - own-metric
+#   writes only, never someone else's number,
+# - READING the board, the CEO page, metric pages and /account,
+# - pausing your own reminders (POST /account/reminders; never view-as).
 # Never: require_admin (refused outright, whatever this list says),
-# require_self (credentials), /account (password), board edits, view-as.
+# require_self (credentials: password, passkeys), board cell edits (/cell/),
+# view-as.
 _LINK_ANY_METHOD = ("/checkin/", "/131/")
-_LINK_READ_EXACT = ("/", "/ceo")
+_LINK_READ_EXACT = ("/", "/ceo", "/account")
 _LINK_READ_PREFIX = ("/m/",)
+_LINK_POST_EXACT = ("/account/reminders",)
+_QUICK_GET = re.compile(r"^/quick/\d+$")
+_QUICK_POST = re.compile(r"^/quick/\d+/[0-9-]+$")
 
 
 def link_scope_allows(request: Request) -> bool:
@@ -171,7 +235,10 @@ def link_scope_allows(request: Request) -> bool:
     if path == "/checkin" or path.startswith(_LINK_ANY_METHOD):
         return True
     if request.method in ("GET", "HEAD"):
-        return path in _LINK_READ_EXACT or path.startswith(_LINK_READ_PREFIX)
+        return (path in _LINK_READ_EXACT or path.startswith(_LINK_READ_PREFIX)
+                or bool(_QUICK_GET.match(path)))
+    if request.method == "POST":
+        return path in _LINK_POST_EXACT or bool(_QUICK_POST.match(path))
     return False
 
 
@@ -183,11 +250,12 @@ def full_login_required(request: Request) -> HTTPException:
     (login.html keys the message off why=full - the text is never taken from
     the URL), rather than a bare 403. A person who clicked a nudge and then
     wants Admin just signs in, and the password session replaces this one.
-    next= is offered only for a GET - a POST target is not a page to land on."""
+    next= is the page they were on: a GET's own path, an htmx request's
+    HX-Current-URL. A plain POST target is not a page to land on."""
     params = {"why": "full"}
-    if request.method in ("GET", "HEAD"):
-        params["next"] = request.url.path + (
-            f"?{request.url.query}" if request.url.query else "")
+    nxt = _page_path(request)   # htmx: the PAGE, not the fragment
+    if nxt:
+        params["next"] = nxt
     loc = "/login?" + urlencode(params)
     if request.headers.get("HX-Request"):
         # htmx does not follow a 303 into a page; it would swap the login form

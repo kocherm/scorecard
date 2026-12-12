@@ -138,7 +138,7 @@ def test_a_reset_link_cannot_sign_you_into_checkin(env):
     with dbm.get_db() as con:
         token = create_reset_link(con, 2)
     r = TestClient(env).get("/checkin", params={"t": token})
-    assert str(r.url).endswith("/login")
+    assert r.url.path == "/login"
 
 
 def test_a_second_request_invalidates_the_first_link(env):
@@ -186,7 +186,7 @@ def test_reset_sets_the_password_and_signs_in(env):
     c = TestClient(env)
     arrive(c, token)
     r = c.post("/reset", data={"new": NEW})
-    assert r.status_code == 200 and not str(r.url).endswith("/login")
+    assert r.status_code == 200 and not r.url.path == "/login"
     with dbm.get_db() as con:
         row = con.execute("SELECT password_hash FROM users WHERE id=2").fetchone()
         assert auth.verify_password(NEW, row["password_hash"])
@@ -205,7 +205,7 @@ def test_reset_ends_every_other_session(env):
     arrive(victim, token)
     victim.post("/reset", data={"new": NEW})
 
-    assert str(attacker.get("/account").url).endswith("/login")
+    assert attacker.get("/account").url.path == "/login"
 
 
 def test_reset_token_dies_with_use(env):

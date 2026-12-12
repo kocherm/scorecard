@@ -10,12 +10,11 @@
 </head>
 <body class="login-page">
   <div class="login-card">
-    <div class="brandline"><span class="seam"></span><span class="wordmark">APRENDIO</span></div>
+    <div class="brandline"><span class="seam"></span><span class="wordmark">Scorecard</span></div>
     <h1>Set a new password</h1>
     {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
     {% if valid %}
-      <p class="page-sub">Choosing a new password signs you out on every other
-        device.</p>
+      <p class="page-sub">This signs you out on your other devices.</p>
       <form method="post" action="/reset">
         <label for="new">New password ({{ min_len }}+ characters)</label>
         <input type="password" id="new" name="new" minlength="{{ min_len }}"
@@ -23,8 +22,7 @@
         <button class="btn" type="submit">Set password and sign in</button>
       </form>
     {% else %}
-      <div class="flash err">This link is expired or has already been replaced
-        by a newer one.</div>
+      <div class="flash err">This link has expired, or a newer one replaced it.</div>
       <p class="page-sub"><a href="/forgot">Request a new reset link</a></p>
     {% endif %}
     <p class="page-sub" style="margin-top:16px"><a href="/login">Back to sign in</a></p>

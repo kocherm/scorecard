@@ -276,7 +276,9 @@ def test_demo_mode_suppresses_login_redirect(env):
     with dbm.get_db() as con:
         dbm.set_setting(con, "display_demo_data", "1")
     r = login(client)
-    assert not str(r.url).endswith("/checkin")  # redirect suppressed in demo
+    # Screenshot mode only changes what the Board and TV show: real numbers
+    # are still missing, so sign-in still lands on My numbers.
+    assert r.url.path == "/checkin"
 
 
 def test_screenshot_mode_never_captures_real_input(env):

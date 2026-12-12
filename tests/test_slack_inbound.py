@@ -92,8 +92,10 @@ def test_reply_writes_entries_and_confirms_with_colors(env):
     assert (e1["value_numeric"], e1["source"], e1["entered_by_user_id"]) == (12.0, "slack", 2)
     assert e2["value_status"] == "G"
     member, text = dms[-1]
-    assert member == "U123" and "Recorded" in text
-    assert "Calls = 12 (green)" in text and "Acme Health = G (green)" in text
+    assert member == "U123" and "Saved for the week of" in text
+    assert "Calls 12 (green)" in text and "Acme Health G (green)" in text
+    assert text.endswith("All done for the week of "
+                         f"{wk.parse_week(DUE).strftime('%b %-d')}. Thanks!")
 
 
 def test_partial_reply_reports_problems(env):
@@ -105,7 +107,47 @@ def test_partial_reply_reports_problems(env):
         assert con.execute("SELECT value_status FROM entries WHERE metric_id=2")\
                   .fetchone()["value_status"] == "G"
     text = dms[-1][1]
-    assert "Recorded" in text and "Could not record" in text and "no such item" in text
+    assert "Saved for the week of" in text and "Acme Health G" in text
+    assert "1 (Calls): Type just the number, like 12." in text
+    assert "Your list goes 1 to 2. There is no number 9." in text
+    assert text.endswith("Got 1 of 2. Still missing: 1.")
+
+
+def test_a_bare_list_is_taken_in_order(env):
+    client, dms = env
+    signed(client, dm_event("$1,500 g"))
+    with dbm.get_db() as con:
+        assert con.execute("SELECT value_numeric FROM entries WHERE metric_id=1"
+                           ).fetchone()[0] == 1500.0
+        assert con.execute("SELECT value_status FROM entries WHERE metric_id=2"
+                           ).fetchone()[0] == "G"
+    assert "All done" in dms[-1][1]
+
+
+def test_after_some_are_done_a_bare_list_fills_the_rest_by_their_own_numbers(env):
+    """Metric 1 was added on the web. The open list is just "2", so one bare
+    value is item 2 - never renumbered to 1."""
+    client, dms = env
+    with dbm.get_db() as con:
+        dbm.upsert_entry(con, 1, wk.parse_week(DUE), value_numeric=9.0,
+                         source="manual", user_id=2)
+    signed(client, dm_event("Y"))
+    with dbm.get_db() as con:
+        assert con.execute("SELECT value_status FROM entries WHERE metric_id=2"
+                           ).fetchone()[0] == "Y"
+        assert con.execute("SELECT value_numeric FROM entries WHERE metric_id=1"
+                           ).fetchone()[0] == 9.0
+    assert dms[-1][1].endswith("Thanks!")
+
+
+def test_shorthand_values_are_accepted(env):
+    client, dms = env
+    signed(client, dm_event("1: 1.5k"))
+    signed(client, dm_event("1: 12%", event_id="Ev2"))
+    with dbm.get_db() as con:
+        vals = [r[0] for r in con.execute(
+            "SELECT new_numeric FROM entry_audit WHERE metric_id=1 ORDER BY id")]
+    assert vals == [1500.0, 12.0]
 
 
 def test_unknown_slack_user_gets_not_linked_dm_and_no_write(env):
@@ -154,6 +196,6 @@ def test_stale_prompt_is_refused(env):
     with dbm.get_db() as con:
         con.execute("UPDATE slack_prompts SET week_start = '2026-01-05'")
     signed(client, dm_event("1: 12"))
-    assert "open check-in" in dms[-1][1]
+    assert "no numbers waiting for you" in dms[-1][1]
     with dbm.get_db() as con:
         assert con.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 0

@@ -61,9 +61,20 @@ Slack app manifest). Check `git grep` before every commit.
     consecutive_red_weeks skips PENDING weeks on purpose, so on a Tuesday
     when last week has no number yet the streak still reads 2, and claiming
     on it re-posted an escalation the channel already had.
-  - Red DMs are one per person, private channels only (deliver_secret). A
-    check-in nudge carries its magic link only where deliver_secret allows;
-    a shared channel gets the plain /checkin URL.
+  - Red DMs are one per person, private channels only (deliver_secret), and
+    carry a check-in magic link (`/checkin?t=..&next=/m/<id>`, or the 1-3-1
+    when features.oto_enabled). Minting it is a write, so the DM is composed
+    and COMMITTED before the send, like nudges. A check-in nudge carries its
+    magic link only where deliver_secret allows; a shared channel gets the
+    plain /checkin URL.
+  - Nudges, the Wednesday DM and red DMs skip anyone whose
+    users.reminders_paused_until is still ahead (features.reminders_paused;
+    they resume ON that date). The sweep records how many were skipped.
+  - DM numbering is pinned per person per WEEK (replies.pin_numbers):
+    later nudges reuse the first nudge's numbers and only append. Never
+    renumber from 1 - a reply to Monday's message would then write into
+    the wrong metric. A bare-value reply maps to the OPEN items' fixed
+    numbers, in order, only when the count matches exactly.
   - stale_sweep skips hidden sections, like check-in and nudges do.
     Otherwise it named people in the channel for numbers no DM ever asked
     them for.
@@ -135,9 +146,30 @@ Slack app manifest). Check `git grep` before every commit.
   a passkey to keep. auth.RequireRole refuses it on require_admin and
   otherwise allows only auth.link_scope_allows paths. That is default-deny,
   so a new route is closed to it until someone adds it on purpose.
-  require_self refuses it too. A refusal sends the person to
-  /login?why=full, and a password or passkey login replaces the session
-  with a full one.
+  require_self refuses it too (password, passkeys). A refusal sends the
+  person to /login?why=full&next=<page>, and a password or passkey login
+  replaces the session with a full one.
+  OWN-METRIC WRITES ONLY: a limited session may write a number or a 1-3-1
+  only for a metric it owns (dri_user_id). The allowlist lets /checkin/,
+  /quick/<id> and /131/ through by PATH; ownership needs the metric row, so
+  it is checked by main.require_editor_own_metric (a dependency, so it runs
+  before the handler body and so before any write) and
+  main._link_session_owns on the 1-3-1 routes. A new write route a link
+  session can reach must use one of them. It may also read /account and
+  POST /account/reminders (its own pause; refused under view-as), never
+  /cell/, admin, credentials or view-as.
+  Sign-in remembers the destination: RequireRole sends an unauthenticated
+  GET to /login?next=<path>; POST /login and passkey finish follow it only
+  through main._safe_next (_is_local_path, not /login) and never past a
+  forced password change. An htmx request with no session gets 401 +
+  HX-Redirect (/login?why=expired&next=<HX-Current-URL path>) - htmx
+  follows a 303 inside the XHR and would swap the login page into a cell.
+  The login banner text comes from fixed ?why= codes (main.LOGIN_WHY), and
+  "Sign in to see <metric>" names the metric only when the browser holds a
+  session cookie the server issued (auth.had_session); a stranger typing
+  /login?next=/m/7 must not read metric (often client) names. A check-in
+  link's own next= is narrower still (main._link_next: /checkin, /m/<id>,
+  /131/<id>/<week>), and a bad or expired link goes to /login?why=expired.
 - Other credential rules:
   - /tv hands out the display token, so it answers only private, loopback
     and link-local clients. That depends on --proxy-headers: behind the
@@ -152,6 +184,9 @@ Slack app manifest). Check `git grep` before every commit.
   - CrossSiteGuard refuses cross-site unsafe methods, checking
     Sec-Fetch-Site first and then Origin. A new machine endpoint (webhook,
     bearer route) must be added to its exemptions, or it gets a 403.
+  - A message that must survive a redirect ("Password saved.") rides
+    main.FLASH_COOKIE as a fixed CODE from FLASH_CODES, which render()
+    turns into `flash` once and clears. Never put text in it.
   - Never put {{ }} inside an on*= attribute or a <script> block: the
     browser decodes the HTML escaping before the JS runs. Pass values
     through a data- attribute. A test enforces this.
