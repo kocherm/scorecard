@@ -365,7 +365,7 @@ def test_context_line_says_week_before_and_goal(env):
         dbm.upsert_entry(con, 1, wk.parse_week(prev), value_numeric=7,
                          source="manual", user_id=2)
     page = client.get("/checkin").text
-    assert "Week before 7 \u00b7 Goal 6" in page
+    assert "<span>Week before 7</span> &middot; <span>Goal 6</span>" in page
 
 
 def test_owning_nothing_says_ask_your_admin(env):
@@ -394,3 +394,19 @@ def test_catchup_matrix_keeps_typed_values_on_error(env):
         got = {row["week_start"]: row["value_numeric"] for row in con.execute(
             "SELECT week_start, value_numeric FROM entries WHERE metric_id=1")}
     assert got == {older: 8.0}                     # the good box saved
+
+
+def test_catchup_box_saves_on_its_own_and_keeps_bad_text(env):
+    client = env
+    login(client)
+    gap = (wk.parse_week(due_week()) - timedelta(days=14)).isoformat()
+    r = client.post(f"/checkin/1/{gap}", data={"value": "1.5k", "view": "catchup"})
+    assert r.status_code == 200
+    assert f'id="cu-1-{gap}"' in r.text and 'value="1.5k"' in r.text
+    assert "Type just the number, like 12" in r.text
+    assert 'name="view" value="catchup"' in r.text   # the next try stays a catch-up row
+    with dbm.get_db() as con:
+        assert con.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 0
+    r = client.post(f"/checkin/1/{gap}", data={"value": "$1,500", "view": "catchup"})
+    assert r.status_code == 200 and "Type just the number" not in r.text
+    assert 'aria-label="Saved"' in r.text

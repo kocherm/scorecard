@@ -983,8 +983,9 @@ def _say_value(row, cell) -> str:
     return cell.display
 
 
-def _ck_context(row, sel, prev, label: str) -> str:
-    """The small line under a name: 'Week before 7 · Goal 6'. The number they
+def _ck_context(row, sel, prev, label: str) -> list[str]:
+    """The small line under a name: 'Week before 7 · Goal 6', as its parts
+    (each is kept whole when the line wraps). The number they
     gave last time is the context that makes this one quick to type, and for
     a point-in-time metric (MRR) it is usually the answer. The goal is the
     SELECTED week's own target (Cell.target), never the current week's."""
@@ -999,7 +1000,7 @@ def _ck_context(row, sel, prev, label: str) -> str:
     if (sel is not None and sel.target is not None
             and row.metric_type == "numeric"):
         parts.append("Goal " + gridm.fmt_value(row.metric_type, row.unit, sel.target))
-    return " · ".join(parts)
+    return parts
 
 
 def _ck_error(metric: sqlite3.Row) -> str:

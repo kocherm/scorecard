@@ -68,7 +68,7 @@
     {% endif %}
     {% if item.context or row.red_streak >= 2 %}
     <div class="ck-sub">
-      {%- if item.context %}<span>{{ item.context }}</span>{% endif %}
+      {%- for part in item.context %}{% if not loop.first %} &middot; {% endif %}<span>{{ part }}</span>{% endfor %}
       {%- if row.red_streak >= 2 %}<span class="ck-streak">Red {{ row.red_streak }} weeks in a row</span>{% endif -%}
     </div>
     {% endif %}
@@ -121,7 +121,7 @@
      id="{{ dom }}">
   <div class="ck-metric">
     {% if row.metric_type == 'numeric' %}<label class="ck-nm" for="{{ dom }}-in">{% else %}<span class="ck-nm">{% endif %}
-      {{- row.name }} <span class="cu-wk">&middot; Week of {{ cell.week.strftime('%b %-d') }}</span>
+      {{- row.name }}<span class="cu-sep"> &middot; </span><span class="cu-wk">Week of {{ cell.week.strftime('%b %-d') }}</span>
     {%- if row.metric_type == 'numeric' %}</label>{% else %}</span>{% endif %}
   </div>
   <div class="ck-input">{{ ck_entry(row, cell, dom, err, typed, 'catchup') }}</div>

@@ -21,7 +21,7 @@
   {% for item, cell in blanks %}{{ cu_row(item, cell) }}{% endfor %}
 </div>
 <div class="ck-actions">
-  <a class="btn ck-donebtn" href="/checkin">Done</a>
+  <button type="button" class="btn ck-donebtn" data-cu-done>Done</button>
 </div>
 {% else %}
 <div class="panel ck-empty">
@@ -110,6 +110,21 @@
 (function () {
   var sheet = document.getElementById("ck-sheet");
   if (!sheet) return;
+  /* Done lets go of the box (its change event saves it), waits for that
+     save to land, then goes back to My numbers. A plain link could leave
+     the page with the last number still on its way. */
+  var done = document.querySelector("[data-cu-done]");
+  if (done) done.addEventListener("click", function () {
+    var a = document.activeElement;
+    if (a && sheet.contains(a)) a.blur();
+    var waited = 0;
+    (function go() {
+      if (document.querySelector(".htmx-request") && waited < 3000) {
+        waited += 100; return setTimeout(go, 100);
+      }
+      window.location.href = "/checkin";
+    })();
+  });
   document.body.addEventListener("htmx:afterSwap", function (e) {
     if (!sheet.contains(e.target)) return;
     var bad = e.target.querySelector(".ck-num.is-bad");
