@@ -325,10 +325,21 @@ Slack app manifest). Check `git grep` before every commit.
   of 10. A target is a PAIR - baseline scores weeks 1-6 and stretch the rest -
   so the POST refuses one without the other rather than leaving half a quarter
   scored against nothing.
-- Admin > Settings is three server-side groups (?tab=display|notify|advanced),
-  and SETTINGS_TABS in main.py is the single map from panel id to group. It is
-  what _settings_saved uses too: an anchor cannot land on a panel the active
-  tab is not rendering, so adding a panel means adding a row there.
+- Admin > Settings is ONE page of groups (TV, CEO metrics, Reminders, Red
+  numbers, Board, Screenshot mode, Connections), no tabs. Every row has an id
+  listed in main.SETTINGS_ANCHORS, every save returns to it ("?saved=<id>#<id>")
+  and a test checks each anchor renders exactly once. Switches, ticks and
+  selects save in place over htmx: the row's form posts all its own fields and
+  the answer is _settings_rows.html, every changed row swapped by id
+  (hx-swap-oob), so typed text elsewhere is never lost. Switches post an
+  explicit value to /admin/settings/switch/<name>, never a flip. One setting
+  can sit on two rows (alerts_enabled is both the Wednesday late list and the
+  red-number alert; SWITCH_ROWS re-renders both). Old ?tab= links scroll to
+  the group (SETTINGS_OLD_TABS). The "Needs fixing" strip is
+  readiness.needs_fixing: blocked checks in plain words, and a person who
+  cannot be reached as their own line linking to their People drawer
+  (readiness.person_url). Fix links are readiness.FIX_* anchors, shared with
+  the Status page.
 
 - /m/{id} (grid.build_metric) is the metric's own page: one quarter week by
   week, its 1-3-1s, and every write with its source. It scores through
@@ -390,9 +401,17 @@ Slack app manifest). Check `git grep` before every commit.
   and a single Admin entry; the seven admin screens live in base.html's
   `admin_pages` list and render as a second-level .subnav on admin pages only.
   Add an admin screen by adding a row there - putting it in the rail puts a
-  quarterly job next to a weekly one. /admin lands on /admin/status, not the
-  metric editor: "does this instance work?" comes before "what shall I change?",
-  and that page is also the first-run setup list.
+  quarterly job next to a weekly one. /admin lands on Metrics, unless
+  readiness.needs_fixing has anything, when it lands on Settings, whose strip
+  lists it. Status stays a page (sorted blocked, check, then folded "working"
+  and grey "Not used" rows: an unused optional feature is readiness.OFF, not
+  amber).
+- Screenshot mode (was "demo data") is read only through features
+  (screenshot_mode_on / set_screenshot_mode); main._shot_on wraps it. It turns
+  itself off at the next midnight, asks "are you sure" before turning on, and
+  while on, render() sets request.state.screenshot_mode so base.html shows
+  _screenshot_banner.html on every full page (admins get "Turn off now", which
+  returns them to the page they were on).
 
 - /checkin is WEEK-major, not metric-major: one row per metric for ONE selected
   week (the due week, or the current week via the tab), with backfill moved to

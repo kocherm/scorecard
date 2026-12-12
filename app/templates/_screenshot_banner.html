@@ -1,2 +1,19 @@
-{# Screenshot mode banner: shown on every page while it is on. Filled in by the
-   admin workstream; request.state.screenshot_mode is set per request. #}
+{# Screenshot mode banner: on every full page while it is on (render() sets
+   request.state.screenshot_mode). The point is that nobody mistakes the
+   pretend company for real numbers, and that staff know their own numbers
+   still count. Admins get the off switch right here; it returns them to the
+   page they were on. #}
+{% if request.state.screenshot_mode %}
+<div class="shot-banner" role="status">
+  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+  <span><b>Screenshot mode is on:</b> the board shows a pretend company. Turns off at midnight.
+  {%- if not (user and user['role'] == 'admin') %}<span class="shot-real">Your numbers still save for real.</span>{% endif %}</span>
+  {% if user and user['role'] == 'admin' %}
+  <form method="post" action="/admin/settings/switch/screenshot">
+    <input type="hidden" name="on" value="0">
+    <input type="hidden" name="next" value="{{ request.url.path }}{{ ('?' ~ request.url.query) if request.url.query }}">
+    <button class="btn" type="submit">Turn off now</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}

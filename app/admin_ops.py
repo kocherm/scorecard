@@ -167,3 +167,37 @@ def save_target(con: sqlite3.Connection, metric_id: int, year: int, quarter: int
              stretch_value = excluded.stretch_value""",
         (metric_id, year, quarter, baseline, stretch))
     return True
+
+
+TARGET_PAIR_MSG = "Add both numbers, or leave both blank."
+TARGET_NUMBER_MSG = "Type just a number, like 58000."
+
+
+def parse_number(text: str) -> Optional[float]:
+    """A number the way people type it on a targets page: "$58,000", "12.5%",
+    " 1 500 ". Blank is None. Anything else raises ValueError. The unit is
+    the metric's, so the symbol is decoration and is dropped."""
+    s = (text or "").strip()
+    for ch in "$,%  ":
+        s = s.replace(ch, "")
+    if s == "":
+        return None
+    v = float(s)
+    if v != v or v in (float("inf"), float("-inf")):   # NaN, inf
+        raise ValueError(text)
+    return v
+
+
+def parse_target_pair(baseline: str, stretch: str) -> tuple[Optional[tuple[float, float]], str]:
+    """((baseline, stretch) or None for "leave unset", error message or '')."""
+    try:
+        b, s = parse_number(baseline), parse_number(stretch)
+    except ValueError:
+        return None, TARGET_NUMBER_MSG
+    if b is None and s is None:
+        return None, ""
+    if b is None or s is None:
+        # A target is a PAIR - baseline scores weeks 1-6 and stretch the rest,
+        # so half of one would silently score half the quarter against nothing.
+        return None, TARGET_PAIR_MSG
+    return (b, s), ""

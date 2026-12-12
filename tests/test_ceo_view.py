@@ -166,7 +166,7 @@ def test_an_explicit_slot_wins_and_a_dangling_one_is_stored_as_auto(env):
                  data={"slot_revenue": str(b), "slot_leads": "999"},
                  follow_redirects=False)
     assert r.status_code == 303
-    assert r.headers["location"] == "/admin/settings?tab=display&saved=ceo-view#ceo-view"
+    assert r.headers["location"] == "/admin/settings?saved=ceo-view#ceo-view"
     assert setting("ceo_slot_revenue") == str(b)
     assert setting("ceo_slot_leads") == ""
     with dbm.get_db() as con:

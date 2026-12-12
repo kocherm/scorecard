@@ -1,367 +1,496 @@
 {% extends "base.html" %}
 {% block title %}Settings{% endblock %}
+{% macro saved_mark(id) -%}
+{% if saved == id %}<span class="set-saved saved-flash" role="status"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>Saved</span>{% endif %}
+{%- endmacro %}
+{% macro row(id) -%}{% set oob = False %}{% with row = id %}{% include "_settings_row.html" %}{% endwith %}{%- endmacro %}
+{% macro chev() -%}<svg class="set-chev" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>{%- endmacro %}
 {% block content %}
-<div class="page-head">
+{# One page, seven groups, no tabs. The persona this is built for comes in to
+   change ONE thing: the search box and the index get them to it, the
+   "Needs fixing" strip tells them what is broken before they ask. Every save
+   lands back on its own row with "Saved" beside it. Anything set once (Slack,
+   other channels, API keys) is folded at the bottom under Connections. #}
+<div class="page-head set-head">
   <div class="eyebrow">Admin</div>
   <h1>Settings</h1>
-  <p class="page-sub">{{ {'display': 'What the television shows, and how far back the board looks.',
-                          'notify': 'Where alerts and check-in nudges go, and who can be reached.',
-                          'advanced': 'Instance-level switches. Nothing here changes a number.'}[tab] }}</p>
+  <p class="page-sub">Changes save as soon as you make them.</p>
+  <div class="set-find">
+    <label for="set-find" class="sr-only">Find a setting</label>
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <input id="set-find" type="search" autocomplete="off"
+           placeholder="Find a setting (try: screensaver, Slack, CEO)">
+  </div>
+  <p class="set-none note" id="set-none" hidden>No setting matches that. Try fewer words.</p>
 </div>
 
-{# Three groups, not nine stacked panels: what the TV shows, how people get
-   told, and instance switches. Server-side rather than a JS tab, so the
-   "Saved." anchor still lands on the panel that was saved. #}
-<nav class="stabs" aria-label="Settings groups">
-  {% for key, label in [('display', 'Display &amp; TV'), ('notify', 'Notifications'),
-                        ('advanced', 'Advanced')] %}
-  <a href="/admin/settings?tab={{ key }}"
-     class="{% if tab == key %}on{% endif %}">{{ label|safe }}</a>
+<div class="set-fixes">
+{% if needs_fixing %}
+<section class="set-fixstrip" aria-labelledby="fix-t">
+  <h2 id="fix-t"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5h.01"/></svg>Needs fixing ({{ needs_fixing|length }})</h2>
+  {% for f in needs_fixing %}
+  <div class="set-fix"><span>{{ f.text }}</span><a class="btn sm" href="{{ f.url }}">Fix</a></div>
   {% endfor %}
+</section>
+{% else %}
+<div class="set-allgood" role="status"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>Everything is working.</div>
+{% endif %}
+</div>
+
+<div class="set-layout">
+<nav class="set-idx" aria-label="On this page">
+  <div class="set-idx-head">On this page</div>
+  {% for gid, glabel in groups %}<a href="#{{ gid }}">{{ glabel }}</a>{% endfor %}
 </nav>
 
-{% if tab == 'display' %}
-<div class="panel" id="tv-display" style="max-width:640px">
-  {% if saved == "tv-display" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  <h2>TV display</h2>
-  <p class="note">Open this URL on the TV browser. No login needed; rotating the token invalidates the old URL.</p>
-  <p><span class="mono">{{ base_url }}/display?token={{ display_token }}</span></p>
-  <form method="post" action="/admin/settings/rotate-display-token">
-    <button class="btn secondary sm" onclick="return confirm('Rotate? The TV will need the new URL.')">Rotate display token</button>
-  </form>
+<div class="set-groups">
 
-  {# The actual TV board, at a twentieth of the size. It is the real page on
-     its real 10-second poll, so every setting below - goal band, views,
-     window, screensaver, demo data - shows up here within ten seconds of
-     being saved. Configuring a display you cannot see was the gap. #}
-  <div class="tvprev">
-    <div class="tvprev-bar">
-      <span class="tvprev-label">Live preview</span>
-      {% for key, label in view_labels %}
-      <button type="button" class="tvprev-view {{ 'on' if loop.first }}"
-              data-view="{{ key }}">{{ label }}</button>
-      {% endfor %}
-      <button type="button" class="tvprev-view" data-view="">Rotating</button>
-      <a class="tvprev-open" href="{{ base_url }}/display?token={{ display_token }}"
-         target="_blank" rel="noopener">Open &#8599;</a>
+{# ------------------------------------------------------------------ TV #}
+<section class="set-group" id="g-tv" data-find="tv television display office">
+  <div class="set-ghead"><h2>TV</h2><p>What the office TV shows, and when.</p></div>
+
+  <div class="set-row" id="tv-display" data-find="tv link url token copy display address new">
+    <div class="set-text">
+      <div class="set-label">TV link</div>
+      <div class="set-hint">Open this link on the TV. No sign-in needed.</div>
+      <details class="set-more"{% if saved == 'tv-display' %} open{% endif %}><summary>{{ chev() }}Make a new TV link</summary>
+        <p class="set-hint">The old link stops working. The TV will need the new one.</p>
+        <form method="post" action="/admin/settings/rotate-display-token">
+          <button class="btn secondary sm" type="submit" data-confirm="Make a new TV link? The TV will need it.">Make a new TV link</button>
+        </form>
+      </details>
     </div>
-    <div class="tvprev-stage">
-      {# pointer-events are off: this is a preview, not a second place to
-         drive the TV from, and the board carries its own links. #}
-      <iframe class="tvprev-frame" id="tvprev-frame" title="TV board preview"
-              aria-hidden="true" tabindex="-1" loading="lazy"
-              src="/display?token={{ display_token }}"></iframe>
+    <div class="set-ctl">
+      {{ saved_mark('tv-display') }}
+      <code class="set-code" id="tv-url">{{ base_url }}/display?token={{ display_token }}</code>
+      <button class="btn secondary sm" type="button" data-copy="tv-url">Copy</button>
     </div>
-    <p class="note">The real board on its real poll &mdash; changes below appear here
-      within about ten seconds.</p>
   </div>
-</div>
 
-<script>
-(function () {
-  var frame = document.getElementById("tvprev-frame");
-  if (!frame) return;
-  var stage = frame.parentElement;
-  var base = frame.getAttribute("src");
+  {{ row('tv-views') }}
+  {{ row('screensaver') }}
 
-  /* The board is rendered at TV width and scaled down, so the preview shows
-     the layout that will actually be on the wall rather than the board
-     reflowed to a 600px viewport - which is a layout nobody will ever see. */
-  function fit() {
-    stage.style.setProperty("--tvprev-scale", stage.clientWidth / 1920);
-  }
-  fit();
-  if (window.ResizeObserver) new ResizeObserver(fit).observe(stage);
-  else window.addEventListener("resize", fit);
-  document.querySelectorAll(".tvprev-view").forEach(function (b) {
-    b.addEventListener("click", function () {
-      document.querySelectorAll(".tvprev-view").forEach(function (o) {
-        o.classList.toggle("on", o === b);
-      });
-      /* No ?view= is what the TV itself sends, so "Rotating" previews the
-         rotation rather than pinning a view. */
-      frame.src = b.dataset.view ? base + "&view=" + b.dataset.view : base;
-    });
-  });
-})();
-</script>
-<div class="panel" id="tv-views" style="max-width:640px">
-  {% if saved == "tv-views" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  <h2>TV views</h2>
-  <p class="note">Which boards the TV cycles through, and how long each one stays up.</p>
-  <details class="why"><summary>How rotation decides</summary><p class="note"> The TV decides server-side on its own poll, so a unit with no keyboard rotates by itself and two screens in the same room stay in step. A view with nothing to show is skipped &mdash; &ldquo;Act on this&rdquo; is empty exactly when nothing is red, and a blank screen reads as broken. Pick one view and set the seconds to 0 to hold it still.</p></details>
-  <form method="post" action="/admin/settings/tv-views">
-    <div style="display:flex; gap:18px; flex-wrap:wrap; margin-bottom:14px">
-      {% for key, label in view_labels %}
-      <label style="display:flex; align-items:center; gap:7px; font-weight:normal">
-        <input type="checkbox" name="views" value="{{ key }}" {% if key in enabled_views %}checked{% endif %}>
-        {{ label }}
-      </label>
-      {% endfor %}
-    </div>
-    <div style="display:flex; gap:10px; align-items:end">
-      <div><label>Seconds per view (0 = no rotation)</label>
-        <input type="number" name="rotate_seconds" min="0" max="3600"
-               value="{{ rotate_seconds }}" style="width:130px"></div>
-      <button class="btn" type="submit">Save</button>
-    </div>
-  </form>
-  <p class="note" style="margin-top:10px">Below {{ rotate_min }} seconds is rounded up: the board only changes when it polls, so a shorter setting would just be the poll interval with extra steps.</p>
-</div>
-<div class="panel" id="screensaver" style="max-width:640px">
-  {% if saved == "screensaver" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  <div style="display:flex; align-items:center; gap:12px">
-    <h2 style="margin:0">Night screensaver</h2>
-    <span class="chip {{ 'on' if screensaver_enabled else 'off' }}">{{ 'ON' if screensaver_enabled else 'OFF' }}</span>
-    <form method="post" action="/admin/settings/screensaver-toggle" style="margin-left:auto">
-      <button class="btn {{ 'danger' if screensaver_enabled else '' }} sm">{{ 'Turn off screensaver' if screensaver_enabled else 'Turn on screensaver' }}</button>
+  <div class="set-row" id="goal-band" data-find="big goal bar band mrr milestones marks progress">
+    <form class="set-form" method="post" action="/admin/settings/goal-band">
+      <div class="set-text">
+        <div class="set-label"><label for="hud_mrr_metric_id">Big goal bar</label></div>
+        <div class="set-hint">The wide bar at the top of the TV.</div>
+        <details class="set-more"{% if mrr_milestones and saved == 'goal-band' %} open{% endif %}><summary>{{ chev() }}Marks on the bar</summary>
+          <label for="mrr_milestones" class="set-inline">Amount:label pairs, split by ;</label>
+          <input type="text" id="mrr_milestones" name="mrr_milestones" value="{{ mrr_milestones }}" placeholder="37000:$37k Q3;62000:$62k Q4">
+        </details>
+      </div>
+      <div class="set-ctl">
+        {{ saved_mark('goal-band') }}
+        <select id="hud_mrr_metric_id" name="hud_mrr_metric_id" class="set-select">
+          <option value="">Find it by name (MRR)</option>
+          {% for gm in goal_metrics %}
+          <option value="{{ gm.id }}" {% if hud_mrr_metric_id == gm.id|string %}selected{% endif %}>{{ gm.name }}</option>
+          {% endfor %}
+        </select>
+        <label for="mrr_goal" class="set-inline">Goal</label>
+        <input class="set-num set-num-wide" type="number" id="mrr_goal" name="mrr_goal" value="{{ mrr_goal }}" placeholder="100000" step="any" min="1">
+        <button class="btn sm" type="submit">Save</button>
+      </div>
     </form>
   </div>
-  <details class="why"><summary>What the screensaver does</summary>
-  <p class="note" style="margin-top:10px">Blacks out the TV board every night between these times (a dim clock drifts around so nothing burns into the panel). The board comes back on its own when the window ends &mdash; within about ten seconds either way, same as any change on this page. Times are in the business timezone and the window may cross midnight, e.g. 9:00&nbsp;PM to 6:00&nbsp;AM.</p></details>
-  <form method="post" action="/admin/settings/screensaver" style="display:flex; gap:10px; align-items:end">
-    <div><label>Starts</label>
-      <input type="time" name="screensaver_start" value="{{ screensaver_start }}" required style="width:130px"></div>
-    <div><label>Ends</label>
-      <input type="time" name="screensaver_end" value="{{ screensaver_end }}" required style="width:130px"></div>
-    <button class="btn" type="submit">Save</button>
-  </form>
-</div>
-<div class="panel" id="goal-band" style="max-width:640px">
-  {% if saved == "goal-band" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  <h2>TV goal band</h2>
-  <details class="why"><summary>What the goal band shows</summary>
-  <p class="note">The big number and progress track at the top of the TV board. Picks the metric it follows (auto-detects a metric named "MRR" when unset), the long-range goal, and optional milestone ticks along the track.</p></details>
-  <form method="post" action="/admin/settings/goal-band">
-    <label>Metric</label>
-    <select name="hud_mrr_metric_id">
-      <option value="">Auto-detect (first metric named like "MRR")</option>
-      {% for gm in goal_metrics %}
-      <option value="{{ gm.id }}" {% if hud_mrr_metric_id == gm.id|string %}selected{% endif %}>{{ gm.section }} &middot; {{ gm.name }}</option>
+
+  <div class="set-row" id="tv-preview" data-find="tv preview live look">
+    <details class="set-more set-full" id="tvprev-fold"><summary>{{ chev() }}See what the TV shows now</summary>
+      {# The real board on its real 10-second poll, rendered at TV width and
+         scaled down. Folded, and loaded only when opened: it is a whole second
+         page load on every Settings visit otherwise. #}
+      <div class="tvprev">
+        <div class="tvprev-bar">
+          {% for key, label in view_labels %}
+          <button type="button" class="tvprev-view {{ 'on' if loop.first }}" data-view="{{ key }}">{{ label }}</button>
+          {% endfor %}
+          <button type="button" class="tvprev-view" data-view="">Rotating</button>
+          <a class="tvprev-open" href="{{ base_url }}/display?token={{ display_token }}" target="_blank" rel="noopener">Open &#8599;</a>
+        </div>
+        <div class="tvprev-stage">
+          <iframe class="tvprev-frame" id="tvprev-frame" title="TV board preview"
+                  aria-hidden="true" tabindex="-1"
+                  data-src="/display?token={{ display_token }}"></iframe>
+        </div>
+      </div>
+    </details>
+  </div>
+</section>
+
+{# ------------------------------------------------------------- CEO metrics #}
+<section class="set-group" id="g-ceo" data-find="ceo metrics">
+  <div class="set-ghead"><h2>CEO metrics</h2><p>Who sees the CEO metrics page, and what is on it.</p></div>
+  {{ row('ceo-visibility') }}
+
+  <div class="set-row" id="ceo-view" data-find="ceo tiles number slots revenue expenses leads conversions cac retention profit">
+    <details class="set-more set-full"{% if saved == 'ceo-view' %} open{% endif %}><summary>{{ chev() }}<span class="set-label">Number in each tile</span>
+      <span class="set-hint">{{ ceo_slots.values()|select|list|length }} of {{ ceo_slot_defs|length }} picked by hand. The rest are found by name.</span></summary>
+      {{ saved_mark('ceo-view') }}
+      <form method="post" action="/admin/settings/ceo-view" class="ceo-slots">
+        {% for s in ceo_slot_defs %}
+        <label for="slot_{{ s.key }}">{{ s.label }} <span class="note">{{ s.hint }}</span></label>
+        <select name="slot_{{ s.key }}" id="slot_{{ s.key }}">
+          <option value="">Find by name{% if ceo_detected[s.key] and not ceo_slots[s.key] %}: currently {{ ceo_detected[s.key] }}{% elif not ceo_slots[s.key] %}: no match yet{% endif %}</option>
+          {% for gm in goal_metrics %}
+          <option value="{{ gm.id }}" {% if ceo_slots[s.key] == gm.id|string %}selected{% endif %}>{{ gm.section }} &middot; {{ gm.name }}</option>
+          {% endfor %}
+        </select>
+        {% endfor %}
+        <button class="btn sm" type="submit" style="margin-top:12px">Save tiles</button>
+      </form>
+    </details>
+  </div>
+
+  <div class="set-row" id="ceo-breakdown" data-find="ceo categories breakdown expenses revenue leads parts">
+    <details class="set-more set-full"{% if saved == 'ceo-breakdown' or ceo_breakdown_err %} open{% endif %}><summary>{{ chev() }}<span class="set-label">Categories</span>
+      <span class="set-hint">Split a tile into the parts that add up to it.</span></summary>
+      {{ saved_mark('ceo-breakdown') }}
+      {% if ceo_breakdown_err %}<div class="flash err">{{ ceo_breakdown_err }}</div>{% endif %}
+      <p class="set-hint">Each part is a normal metric in the tile's section, so it can have a goal. Removing one here only unlinks it.</p>
+      {% for slot in ['expenses', 'revenue', 'leads'] %}
+      {% set cats = ceo_breakdowns[slot] %}
+      <div class="bd-slot">
+        <div class="bd-slot-head"><b>{{ slot|capitalize }}</b>
+          <span class="note">{% if cats %}{{ cats|length }} part{{ 's' if cats|length != 1 }}{% else %}not split{% endif %}</span></div>
+        {% if cats %}
+        <ul class="bd-cats">
+          {% for mid, nm in cats %}
+          <li><a href="/m/{{ mid }}">{{ nm or ('metric ' ~ mid) }}</a>
+            <form method="post" action="/admin/settings/ceo-breakdown/{{ slot }}/remove">
+              <input type="hidden" name="metric_id" value="{{ mid }}">
+              <button class="bd-x" title="Unlink {{ nm }} (its history stays)" aria-label="Unlink {{ nm }}">&times;</button>
+            </form></li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        <form method="post" action="/admin/settings/ceo-breakdown/{{ slot }}/add" class="bd-add">
+          <input type="text" name="name" required placeholder="New {{ slot }} part" aria-label="New {{ slot }} part">
+          <button class="btn secondary sm" type="submit">Add</button>
+        </form>
+      </div>
       {% endfor %}
-    </select>
-    <label>Goal (number only, e.g. 100000)</label>
-    <input type="number" name="mrr_goal" value="{{ mrr_goal }}" placeholder="100000" step="any" min="1" style="max-width:200px">
-    <label>Milestone ticks &mdash; amount:label pairs separated by ;</label>
-    <input type="text" name="mrr_milestones" value="{{ mrr_milestones }}" placeholder="37000:$37k Q3;62000:$62k Q4">
-    <button class="btn" type="submit" style="margin-top:12px">Save</button>
-  </form>
-</div>
-<div class="panel" id="ceo-view" style="max-width:640px">
-  {% if saved == "ceo-view" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  <h2>CEO view</h2>
-  <details class="why"><summary>What the CEO view shows</summary>
-  <p class="note">The seven metrics every CEO should track &mdash; revenue, expenses, leads, conversions, CAC, retention, profit &mdash; on one TV screen: the growth funnel with its close rate, the cost to win and keep a customer, and revenue against expenses and profit as one picture. Each slot is filled by one of your metrics. Leave a slot on auto-detect and it takes the first live metric with a matching name; pick one to be explicit. Tick &ldquo;CEO metrics&rdquo; under TV views above to put it in the rotation, or add all seven at once from Admin &rsaquo; Metrics &rsaquo; Start from a template.</p></details>
-  <form method="post" action="/admin/settings/ceo-view" class="ceo-slots">
-    {% for s in ceo_slot_defs %}
-    <label for="slot_{{ s.key }}">{{ s.label }} <span class="note">{{ s.hint }}</span></label>
-    <select name="slot_{{ s.key }}" id="slot_{{ s.key }}">
-      <option value="">Auto-detect{% if ceo_detected[s.key] and not ceo_slots[s.key] %} &mdash; currently {{ ceo_detected[s.key] }}{% elif not ceo_slots[s.key] %} &mdash; no match yet{% endif %}</option>
-      {% for gm in goal_metrics %}
-      <option value="{{ gm.id }}" {% if ceo_slots[s.key] == gm.id|string %}selected{% endif %}>{{ gm.section }} &middot; {{ gm.name }}</option>
-      {% endfor %}
-    </select>
-    {% endfor %}
-    <button class="btn" type="submit" style="margin-top:12px">Save</button>
-  </form>
-</div>
-<div class="panel" id="ceo-breakdown" style="max-width:640px">
-  {% if saved == "ceo-breakdown" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  {% if ceo_breakdown_err %}<div class="flash err">{{ ceo_breakdown_err }}</div>{% endif %}
-  <h2>CEO view &middot; categories</h2>
-  <details class="why"><summary>How categories work</summary>
-  <p class="note">Break a tile down into the parts that add up to it &mdash; expenses by category, revenue by service line, leads by source. On the CEO metrics page, clicking the tile opens each part with its share, its target and its last few weeks, and says when the parts no longer add up to the total. The TV view stays as it is. Each category is an ordinary metric created in the same section as the tile&rsquo;s metric, with the same unit and owner, so it can be given a target and written by an automation through <span class="mono">POST /api/v1/ceo/&lt;tile&gt;/breakdown</span>. Removing a category here only unlinks it; its history stays.</p></details>
-  {% for slot in ['expenses', 'revenue', 'leads'] %}
-  {% set cats = ceo_breakdowns[slot] %}
-  <div class="bd-slot">
-    <div class="bd-slot-head"><b>{{ slot|capitalize }}</b>
-      <span class="note">{% if cats %}{{ cats|length }} categor{{ 'y' if cats|length == 1 else 'ies' }}{% else %}not broken down{% endif %}</span></div>
-    {% if cats %}
-    <ul class="bd-cats">
-      {% for mid, nm in cats %}
-      <li><a href="/m/{{ mid }}">{{ nm or ('metric ' ~ mid) }}</a>
-        <form method="post" action="/admin/settings/ceo-breakdown/{{ slot }}/remove">
-          <input type="hidden" name="metric_id" value="{{ mid }}">
-          <button class="bd-x" title="Unlink {{ nm }} (its history stays)" aria-label="Unlink {{ nm }}">&times;</button>
-        </form></li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-    <form method="post" action="/admin/settings/ceo-breakdown/{{ slot }}/add" class="bd-add">
-      <input type="text" name="name" required placeholder="New {{ slot }} category" aria-label="New {{ slot }} category">
+    </details>
+  </div>
+
+  <div class="set-row" id="ceo-headcount" data-find="headcount people employees revenue per employee team size">
+    <div class="set-text">
+      <div class="set-label">Headcount</div>
+      <div class="set-hint">{% if ceo_headcount %}{% set last = ceo_headcount|last %}Latest: {{ '%g'|format(last[1]) }} {{ 'person' if last[1] == 1 else 'people' }}, from {{ last[0]|month_label }}.{% else %}None yet, so revenue per person cannot be worked out.{% endif %}</div>
+      {% if ceo_headcount %}
+      <details class="set-more"><summary>{{ chev() }}All changes ({{ ceo_headcount|length }})</summary>
+        <ul class="bd-cats hc-list">
+          {% for month, n in ceo_headcount|reverse %}
+          <li><span><b>{{ '%g'|format(n) }}</b> <span class="note">from {{ month|month_label }}</span></span>
+            <form method="post" action="/admin/settings/ceo-headcount/remove">
+              <input type="hidden" name="month" value="{{ month }}">
+              <button class="bd-x" title="Remove the {{ month|month_label }} figure" aria-label="Remove the {{ month|month_label }} figure">&times;</button>
+            </form></li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+      {% if ceo_headcount_err %}<div class="set-warn">{{ ceo_headcount_err }}</div>{% endif %}
+    </div>
+    <form method="post" action="/admin/settings/ceo-headcount/add" class="set-ctl">
+      {{ saved_mark('ceo-headcount') }}
+      <input type="month" name="month" required aria-label="From month" class="set-month">
+      <input type="number" name="headcount" required min="0.5" step="0.5" placeholder="People" aria-label="Headcount" class="set-num">
       <button class="btn secondary sm" type="submit">Add</button>
     </form>
   </div>
-  {% endfor %}
-</div>
-<div class="panel" id="ceo-headcount" style="max-width:640px">
-  {% if saved == "ceo-headcount" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  {% if ceo_headcount_err %}<div class="flash err">{{ ceo_headcount_err }}</div>{% endif %}
-  <h2>CEO view &middot; headcount</h2>
-  <details class="why"><summary>How headcount is used</summary>
-  <p class="note">Revenue per employee on the CEO metrics page divides each month&rsquo;s revenue by the headcount in effect that month. Add a line only when the headcount changes: each figure holds from its month until the next one, so last year&rsquo;s trend is divided by last year&rsquo;s team. Part-timers can count as fractions (2.5). It is not a weekly metric on purpose &mdash; nobody should be asked for it every Monday.</p></details>
-  {% if ceo_headcount %}
-  <ul class="bd-cats hc-list">
-    {% for month, n in ceo_headcount|reverse %}
-    <li><span><b>{{ '%g'|format(n) }}</b> <span class="note">from {{ month|month_label }}</span></span>
-      <form method="post" action="/admin/settings/ceo-headcount/remove">
-        <input type="hidden" name="month" value="{{ month }}">
-        <button class="bd-x" title="Remove the {{ month|month_label }} figure" aria-label="Remove the {{ month|month_label }} figure">&times;</button>
-      </form></li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <p class="note">No headcount yet, so revenue per employee cannot be worked out.</p>
-  {% endif %}
-  <form method="post" action="/admin/settings/ceo-headcount/add" class="bd-add">
-    <input type="month" name="month" required aria-label="From month">
-    <input type="number" name="headcount" required min="0.5" step="0.5" placeholder="Headcount" aria-label="Headcount" style="width:120px">
-    <button class="btn secondary sm" type="submit">Add</button>
-  </form>
-</div>
-<div class="panel" id="display-window" style="max-width:640px">
-  {% if saved == "display-window" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  <h2>Display window</h2>
-  <p class="note">How many calendar months of weekly columns the edit grid shows. Fewer months = bigger, calmer grid.</p>
-  <form method="post" action="/admin/settings/display-months" style="display:flex; gap:10px; align-items:end">
-    <div><label>Months visible</label>
-      <select name="display_months" style="width:120px">
-        {% for n in [2, 3, 4] %}
-        <option value="{{ n }}" {% if display_months == n %}selected{% endif %}>{{ n }} months</option>
-        {% endfor %}
-      </select></div>
-    <button class="btn" type="submit">Save</button>
-  </form>
-</div>
-{% endif %}
+</section>
 
-{% if tab == 'notify' %}
-<div class="panel" id="slack" style="max-width:640px">
-  {# Saving a bot token used to be a leap of faith: the string looks identical
-     whether it belongs to your workspace or somebody else's. Now the save says
-     which one it reached. A failure does not fade out. #}
-  {% if saved == "slack" %}
-  {% if slack_verify.state == "blocked" %}
-  <div class="flash err">Saved, but Slack did not accept it. {{ slack_verify.detail }}</div>
-  {% else %}
-  <div class="flash ok saved-flash">Saved.{% if slack_verify.state != "unchecked" %} {{ slack_verify.detail }}{% endif %}</div>
-  {% endif %}
-  {% endif %}
-  <div style="display:flex; align-items:center; gap:12px">
-    <h2 style="margin:0">Slack alerts</h2>
-    <span class="chip {{ 'on' if alerts_enabled else 'off' }}">{{ 'ENABLED' if alerts_enabled else 'DISABLED' }}</span>
-    <form method="post" action="/admin/settings/alerts-toggle" style="margin-left:auto">
-      <button class="btn {{ 'danger' if alerts_enabled else '' }} sm">{{ 'Disable alerts' if alerts_enabled else 'Enable alerts' }}</button>
-    </form>
-  </div>
-  <p class="note" style="margin-top:10px">Master switch. While disabled, no Slack message is ever sent (sweeps still mark cells gray on the board). Stale sweep: Wednesday 8:00 AM Chicago. Red-escalation sweep: Tuesday 8:00 AM. Channel posts use the webhook if set, otherwise the bot token + channel ID. DMs to DRIs need the bot token + each user's Slack member ID (Users page).</p>
-  <form method="post" action="/admin/settings/slack">
-    <label>Bot token</label>
-    <input type="password" name="slack_bot_token" value="{{ slack_bot_token }}" placeholder="xoxb-...">
-    <label>Channel ID for team alerts</label>
-    <input type="text" name="slack_channel_id" value="{{ slack_channel_id }}" placeholder="C0123456789">
-    <label>Incoming webhook URL (optional alternative to bot+channel)</label>
-    <input type="text" name="slack_webhook_url" value="{{ slack_webhook_url }}" placeholder="https://hooks.slack.com/services/...">
-    <label>Signing secret (needed for two-way replies)</label>
-    <input type="password" name="slack_signing_secret" value="{{ slack_signing_secret }}" placeholder="From the Slack app's Basic Information page">
-    <div style="margin-top:14px; display:flex; gap:10px">
-      <button class="btn" type="submit">Save</button>
-      <button class="btn secondary" formaction="/admin/settings/slack-test">Save &amp; send test message</button>
-    </div>
-  </form>
-</div>
-<div class="panel" id="nudges" style="max-width:640px">
-  {% if saved == "nudges" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  <div style="display:flex; align-items:center; gap:12px">
-    <h2 style="margin:0">Check-in nudges</h2>
-    <span class="chip {{ 'on' if nudges_enabled else 'off' }}">{{ 'ENABLED' if nudges_enabled else 'DISABLED' }}</span>
-    <form method="post" action="/admin/settings/nudges-toggle" style="margin-left:auto">
-      <button class="btn {{ 'danger' if nudges_enabled else '' }} sm">{{ 'Disable nudges' if nudges_enabled else 'Enable nudges' }}</button>
-    </form>
-  </div>
-  <p class="note" style="margin-top:10px">Anyone who has not entered last week's numbers gets a Slack DM listing exactly what is missing, with a one-tap link to their My&nbsp;Numbers page &mdash; and they can simply reply <span class="mono">1: 12, 2: G</span> to record values straight from Slack (no AI involved; replies are parsed literally). Nudges go out Monday 4:00&nbsp;PM and/or Tuesday 9:00&nbsp;AM Chicago, each metric nudged at most once per round. Requires the Slack alerts master switch ON, plus below: the public URL for links, and for typed replies the signing secret above and this one-time Slack app setup &mdash; at <span class="mono">api.slack.com/apps</span>: bot scopes <span class="mono">chat:write</span> + <span class="mono">im:history</span> (add <span class="mono">chat:write.customize</span> and every message we send carries the Scorecard icon instead of Slack's default; without it messages still go out, plain); Event Subscriptions ON with Request URL <span class="mono">{{ public_base_url or base_url }}/slack/events</span>; subscribe to bot event <span class="mono">message.im</span>; reinstall the app. While you are in there, give the app its icon under Basic&nbsp;Information &rarr; Display&nbsp;Information: upload <a href="/static/icon-512.png" download="scorecard-slack-icon.png">this 512&times;512 PNG</a> &mdash; Slack has no API for the app icon, so it is the one setup step nothing here can do for you. Each user's Slack member ID is set on the Users page.</p>
-  <form method="post" action="/admin/settings/nudges">
-    <label>Public base URL (used in DM links; no trailing slash)</label>
-    {% if not public_base_url %}
-    <div class="flash warn">Nudges are <strong>off</strong> until this is set. The
-      sweep needs a public URL to build each person's check-in link, and it runs
-      on a schedule with no browser request to infer one from &mdash; so it stops
-      before sending anything.</div>
-    {% endif %}
-    <div class="url-fill">
-      <input type="text" name="public_base_url" value="{{ public_base_url }}" placeholder="{{ base_url }}">
-      <button type="button" class="btn sm"
-              data-url="{{ base_url }}"
-              onclick="this.form.public_base_url.value=this.dataset.url">Use {{ base_url }}</button>
-    </div>
-    <p class="note">Detected from this page load. Check it is the address your
-      team reaches from their phones &mdash; if you opened the admin over the LAN,
-      that is what this button offers, and every DM link would point somewhere
-      they cannot load.</p>
-    <label>Schedule</label>
-    <select name="nudge_preset" style="max-width:280px">
-      <option value="mon_tue" {% if nudge_preset == 'mon_tue' %}selected{% endif %}>Monday 4pm + Tuesday 9am (both)</option>
-      <option value="mon" {% if nudge_preset == 'mon' %}selected{% endif %}>Monday 4pm only</option>
-      <option value="tue" {% if nudge_preset == 'tue' %}selected{% endif %}>Tuesday 9am only</option>
-    </select>
-    <div style="margin-top:14px; display:flex; gap:10px">
-      <button class="btn" type="submit">Save</button>
-      <button class="btn secondary" formaction="/admin/settings/nudge-test">Send me a test nudge</button>
-    </div>
-  </form>
-</div>
-<div class="panel" id="channels" style="max-width:640px">
-  {% if saved == "channels" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  <h2>More channels</h2>
-  <p class="note">Optional alternatives to Slack for the check-in nudges above; pick each person's channel on the Users page and anyone whose channel is not configured is simply skipped. Typed replies (<span class="mono">1: 12, 2: G</span>) work over Telegram and Twilio SMS/WhatsApp; Microsoft Teams and Google Chat post to a shared channel naming the owner, and the link still takes them to their My&nbsp;Numbers page. Configure only what you use &mdash; blank sections are ignored.</p>
-  <form method="post" action="/admin/settings/channels">
-    <details>
-      <summary>Microsoft Teams</summary>
-      <label>Incoming webhook URL (posts to one team channel)</label>
-      <input type="text" name="teams_webhook_url" value="{{ channel_settings.teams_webhook_url }}" placeholder="https://&hellip;.webhook.office.com/&hellip;">
-    </details>
-    <details>
-      <summary>WhatsApp / SMS (Twilio)</summary>
-      <label>Account SID</label>
-      <input type="text" name="twilio_account_sid" value="{{ channel_settings.twilio_account_sid }}" placeholder="AC&hellip;">
-      <label>Auth token</label>
-      <input type="password" name="twilio_auth_token" value="{{ channel_settings.twilio_auth_token }}">
-      <label>From number ("+15551234567", or "whatsapp:+14155238886")</label>
-      <input type="text" name="twilio_from" value="{{ channel_settings.twilio_from }}" placeholder="+15551234567">
-      <p class="note">For typed replies, set the number's incoming-message webhook in the Twilio console to <span class="mono">{{ public_base_url or base_url }}/twilio/webhook</span> (HTTP POST). Requires the public base URL above.</p>
-    </details>
-    <details>
-      <summary>Google Chat</summary>
-      <label>Space webhook URL (posts to one space)</label>
-      <input type="text" name="gchat_webhook_url" value="{{ channel_settings.gchat_webhook_url }}" placeholder="https://chat.googleapis.com/v1/spaces/&hellip;">
-    </details>
-    <details>
-      <summary>Telegram</summary>
-      <label>Bot token (from @BotFather)</label>
-      <input type="password" name="telegram_bot_token" value="{{ channel_settings.telegram_bot_token }}" placeholder="123456:ABC-&hellip;">
-      <p class="note">"Save &amp; register Telegram webhook" points the bot at this server for typed replies (uses the public base URL above). Each user then messages the bot once &mdash; it replies with the chat ID to enter on the Users page.</p>
-    </details>
-    <div style="margin-top:14px; display:flex; gap:10px">
-      <button class="btn" type="submit">Save</button>
-      <button class="btn secondary" formaction="/admin/settings/telegram-register">Save &amp; register Telegram webhook</button>
-    </div>
-  </form>
-</div>
-{# Last on the page: it's the only switch that changes what everyone sees, and
-   it's reached rarely (screenshots and demos), so it stays out of the way. #}
-{% endif %}
+{# --------------------------------------------------------------- Reminders #}
+<section class="set-group" id="g-rem" data-find="reminders messages notifications slack">
+  <div class="set-ghead"><h2>Reminders</h2><p>The messages Scorecard sends to people.</p></div>
+  {{ row('nudges') }}
+  {{ row('late-list') }}
+  {{ row('red-alert') }}
 
-{% if tab == 'advanced' %}
-<div class="panel" id="demo" style="max-width:640px">
-  {% if saved == "demo" %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
-  <div style="display:flex; align-items:center; gap:12px">
-    <h2 style="margin:0">Demo data</h2>
-    <span class="chip {{ 'on' if demo_enabled else 'off' }}">{{ 'ON' if demo_enabled else 'OFF' }}</span>
-    <form method="post" action="/admin/settings/demo-toggle" style="margin-left:auto">
-      <button class="btn {{ 'danger' if demo_enabled else '' }} sm">{{ 'Turn off demo data' if demo_enabled else 'Show demo data' }}</button>
+  <div class="set-row" id="public-url" data-find="web address public base url links domain">
+    <form class="set-form" method="post" action="/admin/settings/nudges">
+      <div class="set-text">
+        <div class="set-label"><label for="public_base_url">Web address for links</label>
+          {% if public_url_blocked %}<span class="chip blocked">Needs fixing</span>{% endif %}</div>
+        <div class="set-hint">The links in reminders use this address. Use the one people open on their phones.</div>
+      </div>
+      <div class="set-ctl">
+        {{ saved_mark('public-url') }}
+        <input type="text" id="public_base_url" name="public_base_url" value="{{ public_base_url }}" placeholder="{{ base_url }}" class="set-text-in">
+        {% if not public_base_url %}
+        <button type="button" class="btn secondary sm" data-fill="public_base_url" data-url="{{ base_url }}">Use this page's address</button>
+        {% endif %}
+        <button class="btn sm" type="submit">Save</button>
+      </div>
     </form>
   </div>
-  <p class="note" style="margin-top:10px">Fills the board and TV display with a fictional company &mdash; for screenshots, screen recordings, and product demos. Your real data is never modified: the demo lives in a separate throwaway database, rebuilt fresh each time this is switched on (and each new week). Edits made on the grid while it is on land in the demo copy only. Login, admin pages, Slack alerts, and the JSON API keep using real data throughout. The TV display URL at the top of this page keeps working and shows the demo while enabled.</p>
+
+  {{ row('test-reminder') }}
+</section>
+
+{# ------------------------------------------------------------- Red numbers #}
+<section class="set-group" id="g-red" data-find="red numbers">
+  <div class="set-ghead"><h2>Red numbers</h2><p>What happens when a number goes red.</p></div>
+  {{ row('oto') }}
+</section>
+
+{# ------------------------------------------------------------------ Board #}
+<section class="set-group" id="g-board" data-find="board">
+  <div class="set-ghead"><h2>Board</h2><p>How the Board looks for everyone.</p></div>
+  {{ row('display-window') }}
+</section>
+
+{# -------------------------------------------------------- Screenshot mode #}
+<section class="set-group" id="g-shot" data-find="screenshot demo pretend company">
+  <div class="set-ghead"><h2>Screenshot mode</h2><p>A pretend company, for screenshots only.</p></div>
+  <div class="set-row" id="screenshot" data-find="screenshot mode demo data pretend fake company">
+    <div class="set-text">
+      <div class="set-label" id="l-shot">Screenshot mode
+        <span class="chip {{ 'warn' if screenshot_on else 'off' }}">{{ 'On' if screenshot_on else 'Off' }}</span></div>
+      <div class="set-hint">Shows a pretend company on the Board and the TV. My numbers and Slack replies always save real numbers. Turns itself off at midnight.</div>
+    </div>
+    <div class="set-ctl">
+      {{ saved_mark('screenshot') }}
+      {% if screenshot_on %}
+      <form method="post" action="/admin/settings/switch/screenshot">
+        <input type="hidden" name="on" value="0">
+        <button class="btn sm" type="submit">Turn off now</button>
+      </form>
+      {% else %}
+      <button class="btn sm" type="button" data-open="shot-confirm">Turn on Screenshot mode</button>
+      {% endif %}
+    </div>
+    <ul class="set-checklist">
+      <li><b>My numbers always saves real numbers.</b> So do Slack replies.</li>
+      <li>It turns itself off at midnight.</li>
+      <li>It asks &ldquo;Are you sure?&rdquo; before it turns on.</li>
+    </ul>
+  </div>
+  <dialog class="set-confirm" id="shot-confirm" aria-labelledby="shot-confirm-t">
+    <form method="post" action="/admin/settings/switch/screenshot">
+      <input type="hidden" name="on" value="1">
+      <h2 id="shot-confirm-t">Turn on Screenshot mode?</h2>
+      <p>The Board and the TV will show a pretend company until midnight. My numbers and Slack replies still save real numbers.</p>
+      <div class="set-confirm-btns">
+        <button class="btn secondary" type="button" data-close="shot-confirm">Cancel</button>
+        <button class="btn" type="submit">Yes, turn it on</button>
+      </div>
+    </form>
+  </dialog>
+</section>
+
+{# ------------------------------------------------------------ Connections #}
+<section class="set-group" id="g-conn" data-find="connections set up once integrations">
+  <div class="set-ghead"><h2>Connections (set up once)</h2><p>Set these up one time. After that you can leave them alone.</p></div>
+
+  <details class="set-conn" id="slack" data-find="slack bot token channel signing secret webhook connect app"{% if saved == 'slack' %} open{% endif %}>
+    <summary>{{ chev() }}<span class="set-conn-name">Slack</span><span class="chip {{ chips.slack[0] }}">{{ chips.slack[1] }}</span></summary>
+    <div class="set-conn-body">
+      {% if saved == 'slack' %}
+        {% if slack_verify.state == "blocked" %}
+        <div class="flash err">Saved, but Slack did not accept it. {{ slack_verify.detail }}</div>
+        {% else %}
+        <div class="flash ok saved-flash">Saved.{% if slack_verify.state != "unchecked" %} {{ slack_verify.detail }}{% endif %}</div>
+        {% endif %}
+      {% endif %}
+      <form method="post" action="/admin/settings/slack">
+        <div class="set-field"><label for="s-token">Bot token</label>
+          <input id="s-token" type="password" name="slack_bot_token" value="{{ slack_bot_token }}" placeholder="xoxb-..." autocomplete="off">
+          <div class="set-hint">Copy from api.slack.com &rsaquo; your app &rsaquo; OAuth &amp; Permissions.</div></div>
+        <div class="set-field"><label for="s-chan">Channel</label>
+          <input id="s-chan" type="text" name="slack_channel_id" value="{{ slack_channel_id }}" placeholder="C0123456789">
+          <div class="set-hint">Copy from Slack &rsaquo; the channel &rsaquo; View channel details (the ID at the bottom).</div></div>
+        <div class="set-field"><label for="s-sign">Signing secret</label>
+          <input id="s-sign" type="password" name="slack_signing_secret" value="{{ slack_signing_secret }}" autocomplete="off">
+          <div class="set-hint">Copy from api.slack.com &rsaquo; your app &rsaquo; Basic Information. Needed for replies in Slack.</div></div>
+        <div class="set-field"><label for="s-hook">Webhook (only if you have no bot token)</label>
+          <input id="s-hook" type="text" name="slack_webhook_url" value="{{ slack_webhook_url }}" placeholder="https://hooks.slack.com/services/...">
+          <div class="set-hint">Copy from api.slack.com &rsaquo; your app &rsaquo; Incoming Webhooks. Leave it empty when you have a bot token.</div></div>
+        <div class="set-btns">
+          <button class="btn sm" type="submit">Save Slack</button>
+          <button class="btn secondary sm" formaction="/admin/settings/slack-test">Save and send a test message</button>
+        </div>
+      </form>
+      <details class="set-more"><summary>{{ chev() }}Set up the Slack app (one time)</summary>
+        <ol class="set-steps">
+          <li>Go to <span class="mono">api.slack.com/apps</span> and make an app for Scorecard alone. Do not share it with a chat bot.</li>
+          <li>Under OAuth &amp; Permissions, add the bot scopes <span class="mono">chat:write</span> and <span class="mono">im:history</span>.</li>
+          <li>Optional: add <span class="mono">chat:write.customize</span> so messages show the Scorecard icon.</li>
+          <li>Optional: add <span class="mono">users:read</span> and <span class="mono">users:read.email</span> to match Slack IDs from email.</li>
+          <li>Turn on Event Subscriptions. Request URL: <span class="mono">{{ public_base_url or base_url }}/slack/events</span></li>
+          <li>Subscribe to the bot event <span class="mono">message.im</span>.</li>
+          <li>Install (or reinstall) the app. Copy the bot token and signing secret above.</li>
+          <li>Under Basic Information, upload <a href="/static/icon-512.png" download="scorecard-slack-icon.png">this icon</a>. Slack has no way to set it for you.</li>
+          <li>Invite the bot to the team channel with <span class="mono">/invite</span>.</li>
+        </ol>
+      </details>
+    </div>
+  </details>
+
+  <div id="channels">
+  <details class="set-conn" id="teams" data-find="microsoft teams webhook"{% if saved in ('teams', 'channels') %} open{% endif %}>
+    <summary>{{ chev() }}<span class="set-conn-name">Microsoft Teams</span><span class="chip {{ chips.teams[0] }}">{{ chips.teams[1] }}</span></summary>
+    <div class="set-conn-body">
+      {% if saved == 'teams' %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
+      <p class="set-hint">Posts to one team channel and names the owner. People choose Teams in People.</p>
+      <form method="post" action="/admin/settings/channels">
+        <div class="set-field"><label for="c-teams">Incoming webhook</label>
+          <input id="c-teams" type="text" name="teams_webhook_url" value="{{ channel_settings.teams_webhook_url }}" placeholder="https://&hellip;.webhook.office.com/&hellip;">
+          <div class="set-hint">Copy from Teams &rsaquo; the channel &rsaquo; Connectors &rsaquo; Incoming Webhook.</div></div>
+        <div class="set-btns"><button class="btn sm" type="submit">Save Teams</button></div>
+      </form>
+    </div>
+  </details>
+
+  <details class="set-conn" id="twilio" data-find="text sms whatsapp twilio phone"{% if saved == 'twilio' %} open{% endif %}>
+    <summary>{{ chev() }}<span class="set-conn-name">Text / WhatsApp</span><span class="chip {{ chips.twilio[0] }}">{{ chips.twilio[1] }}</span></summary>
+    <div class="set-conn-body">
+      {% if saved == 'twilio' %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
+      <form method="post" action="/admin/settings/channels">
+        <div class="set-field"><label for="c-sid">Account SID</label>
+          <input id="c-sid" type="text" name="twilio_account_sid" value="{{ channel_settings.twilio_account_sid }}" placeholder="AC&hellip;">
+          <div class="set-hint">Copy from console.twilio.com &rsaquo; Account Info.</div></div>
+        <div class="set-field"><label for="c-tok">Auth token</label>
+          <input id="c-tok" type="password" name="twilio_auth_token" value="{{ channel_settings.twilio_auth_token }}" autocomplete="off">
+          <div class="set-hint">Copy from console.twilio.com &rsaquo; Account Info.</div></div>
+        <div class="set-field"><label for="c-from">From number</label>
+          <input id="c-from" type="text" name="twilio_from" value="{{ channel_settings.twilio_from }}" placeholder="+15551234567">
+          <div class="set-hint">Your Twilio number. For WhatsApp, start it with whatsapp:</div></div>
+        <p class="set-hint">For replies by text, set the number's incoming message webhook in Twilio to <span class="mono">{{ public_base_url or base_url }}/twilio/webhook</span> (HTTP POST).</p>
+        <div class="set-btns"><button class="btn sm" type="submit">Save texts</button></div>
+      </form>
+    </div>
+  </details>
+
+  <details class="set-conn" id="gchat" data-find="google chat space webhook"{% if saved == 'gchat' %} open{% endif %}>
+    <summary>{{ chev() }}<span class="set-conn-name">Google Chat</span><span class="chip {{ chips.gchat[0] }}">{{ chips.gchat[1] }}</span></summary>
+    <div class="set-conn-body">
+      {% if saved == 'gchat' %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
+      <form method="post" action="/admin/settings/channels">
+        <div class="set-field"><label for="c-gchat">Space webhook</label>
+          <input id="c-gchat" type="text" name="gchat_webhook_url" value="{{ channel_settings.gchat_webhook_url }}" placeholder="https://chat.googleapis.com/v1/spaces/&hellip;">
+          <div class="set-hint">Copy from Google Chat &rsaquo; the space &rsaquo; Apps &amp; integrations &rsaquo; Webhooks.</div></div>
+        <div class="set-btns"><button class="btn sm" type="submit">Save Google Chat</button></div>
+      </form>
+    </div>
+  </details>
+
+  <details class="set-conn" id="telegram" data-find="telegram bot botfather"{% if saved == 'telegram' %} open{% endif %}>
+    <summary>{{ chev() }}<span class="set-conn-name">Telegram</span><span class="chip {{ chips.telegram[0] }}">{{ chips.telegram[1] }}</span></summary>
+    <div class="set-conn-body">
+      {% if saved == 'telegram' %}<div class="flash ok saved-flash">Saved.</div>{% endif %}
+      <form method="post" action="/admin/settings/channels">
+        <div class="set-field"><label for="c-tg">Bot token</label>
+          <input id="c-tg" type="password" name="telegram_bot_token" value="{{ channel_settings.telegram_bot_token }}" placeholder="123456:ABC-&hellip;" autocomplete="off">
+          <div class="set-hint">Copy from Telegram &rsaquo; @BotFather &rsaquo; your bot.</div></div>
+        <p class="set-hint">&ldquo;Save and connect&rdquo; points the bot at this server so replies work. Each person then messages the bot once and gets a chat ID to put in People.</p>
+        <div class="set-btns">
+          <button class="btn sm" type="submit">Save Telegram</button>
+          <button class="btn secondary sm" formaction="/admin/settings/telegram-register">Save and connect</button>
+        </div>
+      </form>
+    </div>
+  </details>
+  </div>
+
+  <a class="set-conn set-link" id="api-keys" href="/admin/tokens" data-find="api keys tokens n8n claude mcp automation">
+    <span class="set-conn-name">API keys for n8n or Claude</span>
+    <span class="chip {{ 'on' if token_count else 'off' }}">{{ token_count }} key{{ 's' if token_count != 1 }}</span>
+    <span class="set-go">Opens a page &rarr;</span></a>
+  <a class="set-conn set-link" id="activity" href="/admin/activity" data-find="activity log audit history changes who">
+    <span class="set-conn-name">Activity log</span>
+    <span class="set-go">Opens a page &rarr;</span></a>
+</section>
+
 </div>
-{% endif %}
+</div>
+
+{# ?tab= from an old link: the group that tab used to hold. #}
+{% if old_tab_anchor %}<span hidden id="old-tab" data-anchor="{{ old_tab_anchor }}"></span>{% endif %}
+<script>
+(function () {
+  /* Search: filter rows by their words, with no reload. A group stays when
+     any row in it matches, or when its own title does. */
+  var box = document.getElementById("set-find");
+  var none = document.getElementById("set-none");
+  var groups = Array.prototype.slice.call(document.querySelectorAll(".set-group"));
+  function rowsOf(g) {
+    return Array.prototype.slice.call(g.querySelectorAll(".set-row, .set-conn"));
+  }
+  function filter() {
+    var q = box.value.trim().toLowerCase();
+    var words = q ? q.split(/\s+/) : [];
+    var anyShown = false;
+    groups.forEach(function (g) {
+      var head = (g.querySelector(".set-ghead").textContent + " " + (g.dataset.find || "")).toLowerCase();
+      var headHit = words.length && words.every(function (w) { return head.indexOf(w) >= 0; });
+      var shown = 0;
+      rowsOf(g).forEach(function (r) {
+        var text = (r.textContent + " " + (r.dataset.find || "")).toLowerCase();
+        var hit = !words.length || headHit || words.every(function (w) { return text.indexOf(w) >= 0; });
+        r.hidden = !hit;
+        if (hit) shown++;
+      });
+      g.hidden = shown === 0;
+      if (shown) anyShown = true;
+    });
+    none.hidden = anyShown;
+  }
+  box.addEventListener("input", filter);
+
+  /* A Fix link or an old bookmark can point INTO a folded row: open it. */
+  function reveal() {
+    var id = location.hash.slice(1);
+    var old = document.getElementById("old-tab");
+    if (!id && old) id = old.dataset.anchor;
+    var el = id && document.getElementById(id);
+    if (!el) return;
+    for (var p = el; p; p = p.parentElement) {
+      if (p.tagName === "DETAILS") p.open = true;
+    }
+    if (!location.hash) el.scrollIntoView();
+  }
+  window.addEventListener("hashchange", reveal);
+  reveal();
+
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest("[data-copy],[data-fill],[data-open],[data-close],[data-confirm]");
+    if (!t) return;
+    if (t.dataset.copy) {
+      var text = document.getElementById(t.dataset.copy).textContent.trim();
+      if (navigator.clipboard) navigator.clipboard.writeText(text);
+      t.textContent = "Copied";
+      setTimeout(function () { t.textContent = "Copy"; }, 2000);
+    } else if (t.dataset.fill) {
+      document.getElementById(t.dataset.fill).value = t.dataset.url;
+    } else if (t.dataset.open) {
+      document.getElementById(t.dataset.open).showModal();
+    } else if (t.dataset.close) {
+      document.getElementById(t.dataset.close).close();
+    } else if (t.dataset.confirm && !confirm(t.dataset.confirm)) {
+      e.preventDefault();
+    }
+  });
+
+  /* TV preview: loaded on first open, scaled from TV width (see CLAUDE.md). */
+  var fold = document.getElementById("tvprev-fold");
+  var frame = document.getElementById("tvprev-frame");
+  if (fold && frame) {
+    var stage = frame.parentElement, base = frame.dataset.src;
+    var fit = function () { stage.style.setProperty("--tvprev-scale", stage.clientWidth / 1920); };
+    fold.addEventListener("toggle", function () {
+      if (fold.open && !frame.getAttribute("src")) frame.setAttribute("src", base);
+      fit();
+    });
+    if (window.ResizeObserver) new ResizeObserver(fit).observe(stage);
+    document.querySelectorAll(".tvprev-view").forEach(function (b) {
+      b.addEventListener("click", function () {
+        document.querySelectorAll(".tvprev-view").forEach(function (o) { o.classList.toggle("on", o === b); });
+        frame.src = b.dataset.view ? base + "&view=" + b.dataset.view : base;
+      });
+    });
+  }
+})();
+</script>
 {% endblock %}

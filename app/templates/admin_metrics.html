@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% block title %}Sections &amp; metrics{% endblock %}
+{% block title %}Metrics{% endblock %}
 {% block content %}
 <div class="page-head">
   <div class="eyebrow">Admin</div>
-  <h1>Sections &amp; metrics</h1>
-  <p class="page-sub">The structure of the scorecard. Archiving keeps history; nothing is
-    ever deleted.</p>
+  <h1>Metrics</h1>
+  <p class="page-sub">The numbers on the board, in their sections. Archiving keeps the
+    history; nothing is ever deleted.</p>
 </div>
 
 {% if ceo_installed %}
@@ -14,14 +14,15 @@
   {%- else %}Every CEO slot already had a metric; nothing was added
   {%- endif %}{% if ceo_skipped %} ({{ ceo_skipped }} slot{{ '' if ceo_skipped == 1 else 's' }} mapped to metrics you already had){% endif %}.
   Set targets under <a href="/admin/targets">Targets</a>. When the numbers are in, tick
-  &ldquo;CEO metrics&rdquo; under <a href="/admin/settings?tab=display#tv-views">Settings &rsaquo; TV views</a>
-  to put the view in the rotation; which metric fills each slot is under
-  <a href="/admin/settings?tab=display#ceo-view">Settings &rsaquo; CEO view</a>.
+  &ldquo;CEO metrics&rdquo; under <a href="/admin/settings#tv-views">Settings &rsaquo; What the TV shows</a>
+  to put the view in the rotation; which metric fills each tile is under
+  <a href="/admin/settings#ceo-view">Settings &rsaquo; Number in each tile</a>.
 </div>
 {% endif %}
 
-{% if added %}<div class="flash ok">Added <strong>{{ added }}</strong>. It is on the board and the TV now; its first colour is due this week.</div>{% endif %}
-{% if dup %}<div class="flash err">There is already a live <strong>{{ dup }}</strong> in that section, so nothing was added.</div>{% endif %}
+{# Roster adds report next to their own box (below); only a duplicate from the
+   New-metric form, which has no row to sit by, reports up here. #}
+{% if dup and not add_section %}<div class="flash err">There is already a live <strong>{{ dup }}</strong> in that section, so nothing was added.</div>{% endif %}
 
 <div class="met-bar">
   <details class="met-new">
@@ -29,16 +30,16 @@
     {# One form, not one per section. Five identical seven-field forms stacked
        down the page was five times the chrome and none of the clarity. #}
     <form method="post" action="/admin/metrics" class="met-form">
-      <div><label>Name</label><input type="text" name="name" required autofocus></div>
+      <div><label>Name</label><input type="text" name="name" required></div>
       <div><label>Section</label>
         <select name="section_id">
           {% for s in sections %}<option value="{{ s['id'] }}">{{ s['name'] }}</option>{% endfor %}
         </select></div>
       <div><label>Type</label>
         <select name="metric_type">
-          <option value="numeric">numeric</option>
-          <option value="binary">binary (yes/no)</option>
-          <option value="status">status (R/Y/G)</option>
+          <option value="numeric">A number</option>
+          <option value="binary">Yes or no</option>
+          <option value="status">Green / Yellow / Red</option>
         </select></div>
       <div><label>Rollup</label>
         <select name="rollup">
@@ -51,10 +52,11 @@
           <option value="up">higher is better</option>
           <option value="down">lower is better</option>
         </select></div>
-      <div><label>Owner (DRI)</label>
+      {# Defaults to you: a metric with no owner is one nobody is asked for. #}
+      <div><label>Owner</label>
         <select name="dri_user_id">
-          <option value="">&mdash;</option>
-          {% for u in users %}<option value="{{ u['id'] }}">{{ u['display_name'] }}</option>{% endfor %}
+          <option value="">no owner</option>
+          {% for u in users %}<option value="{{ u['id'] }}"{% if u['id'] == user['id'] %} selected{% endif %}>{{ u['display_name'] }}</option>{% endfor %}
         </select></div>
       <button class="btn" type="submit">Add metric</button>
     </form>
@@ -103,6 +105,7 @@
 
 {% for s in sections %}
 <div class="panel met-panel" id="sec-{{ s['id'] }}">
+  {% if sec_done and sec_done_id == s['id'] %}<div class="met-done-bar" role="status">{{ section_done_text }}</div>{% endif %}
   <div class="met-head">
     <h2>{{ s['name'] }}</h2>
     <span class="chip {{ 'on' if s['is_enabled'] else 'off' }}">{{ 'visible' if s['is_enabled'] else 'hidden' }}</span>
@@ -126,7 +129,21 @@
       {% for u in users %}<option value="{{ u['id'] }}"{% if u['id'] == s['default_dri'] %} selected{% endif %}>{{ u['display_name'] }}</option>{% endfor %}
     </select>
     <button class="btn sm" type="submit">Add</button>
+    {% if add_section == s['id'] and added %}
+    <span class="met-quick-msg ok" role="status">Added <strong>{{ added }}</strong>. Type the next one, or you are done.</span>
+    {% elif add_section == s['id'] and dup %}
+    <span class="met-quick-msg err" role="alert"><strong>{{ dup }}</strong> is already here, so nothing was added.</span>
+    {% endif %}
   </form>
+  {% endif %}
+
+  {% if done and done.kind == 'archived' and done.section_id == s['id'] %}
+  <div class="met-undo" id="met-{{ done.id }}" role="status">
+    <span><strong>{{ done.name }}</strong> is archived. Its history is kept.</span>
+    <form method="post" action="/admin/metrics/{{ done.id }}/unarchive">
+      <button class="btn secondary sm">Undo</button>
+    </form>
+  </div>
   {% endif %}
 
   {% if not s['metrics'] %}
@@ -139,8 +156,8 @@
         <th class="ord"></th>
         <th>Metric</th>
         <th>Owner</th>
-        <th>Type</th>
-        <th>Written by</th>
+        <th class="met-type">Type</th>
+        <th class="met-writer">Written by</th>
         <th></th>
       </tr>
     </thead>
@@ -170,6 +187,13 @@
           </form>
           <a class="met-name" href="/m/{{ m['id'] }}">{{ m['name'] }}</a>
           {% if m['hide_on_tv'] %}<span class="chip off" title="Hidden on the TV; still on the board">not on TV</span>{% endif %}
+          {% if done and done.id == m['id'] %}
+          <span class="met-done" role="status">
+            {%- if done.kind == 'added' and done.numeric %}Added. It has no goal yet, so it shows no colour.
+            <a href="/admin/targets#tg-{{ m['id'] }}">Set its goal &rarr;</a>
+            {%- elif done.kind == 'added' %}Added. It is on the board now.
+            {%- else %}{{ done.text }}{% endif %}</span>
+          {% endif %}
         </td>
         <td>
           {# Picked in place and saved on change: reassigning was only possible
@@ -188,10 +212,10 @@
             <noscript><button class="btn secondary sm">Save</button></noscript>
           </form>
         </td>
-        <td class="note">{{ m['metric_type'] }}{% if m['rollup'] %} &middot; {{ m['rollup'] }}{% endif %}
+        <td class="note met-type">{{ m['metric_type'] }}{% if m['rollup'] %} &middot; {{ m['rollup'] }}{% endif %}
           {%- if m['unit'] %} &middot; {{ m['unit'] }}{% endif %}
           {%- if m['direction'] == 'down' %} &middot; lower is better{% endif %}</td>
-        <td>
+        <td class="met-writer">
           {%- if not w %}<span class="note">never written</span>
           {%- else %}
           <span class="note">{{ w.by }} &middot; {{ w.last }}</span>

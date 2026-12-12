@@ -50,10 +50,23 @@ def test_activity_shows_edits_actors_and_late_flag(env):
     assert "Discovery calls" in r.text and "Eddie" in r.text
     assert "entered 9" in r.text          # the back-fill
     assert "9 &rarr; 11" in r.text        # the correction, old value preserved
-    assert "LATE" in r.text               # two weeks past the deadline
+    assert ">Late<" in r.text             # two weeks past the deadline
 
 
 def test_activity_is_admin_only(env):
     client = env
     client.post("/login", data={"email": "ed@x.co", "password": PW})
     assert client.get("/admin/activity").status_code == 403
+
+
+def test_filter_and_chips_use_the_same_words(env):
+    env.post("/login", data={"email": "ed@x.co", "password": PW})   # the owner
+    week = wk.last_closed_week(datetime.now(timezone.utc)).isoformat()
+    env.post(f"/checkin/1/{week}", data={"value": "3"})
+    env.post("/logout")
+    env.post("/login", data={"email": "boss@x.co", "password": PW})
+    body = env.get("/admin/activity").text
+    filt = body.split('id="f-source"')[1].split("</select>")[0]
+    for word in ("by hand", "automation", "Slack reply"):
+        assert word in filt
+    assert ">by hand</span>" in body

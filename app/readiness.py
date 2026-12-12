@@ -49,10 +49,17 @@ from . import weeks as wk
 log = logging.getLogger("scorecard.readiness")
 
 OK, WARN, BLOCKED, UNCHECKED = "ok", "warn", "blocked", "unchecked"
+# An optional feature nobody switched on. Grey, not amber: an unused Telegram
+# bot or a team that never wanted API keys is a choice, not a problem, and an
+# amber row for it teaches the admin to ignore amber.
+OFF = "off"
 
 # state -> .chip modifier in scorecard.css, and the word inside the chip
-CHIP = {OK: "on", WARN: "warn", BLOCKED: "blocked", UNCHECKED: "off"}
-BADGE = {OK: "OK", WARN: "WARN", BLOCKED: "BLOCKED", UNCHECKED: "NOT RUN"}
+CHIP = {OK: "on", WARN: "warn", BLOCKED: "blocked", UNCHECKED: "off", OFF: "off"}
+BADGE = {OK: "Working", WARN: "Check", BLOCKED: "Needs fixing",
+         UNCHECKED: "Not checked", OFF: "Not used"}
+# Status page order: what needs you first, then what is fine.
+ORDER = {BLOCKED: 0, WARN: 1, UNCHECKED: 2, OFF: 3, OK: 4}
 
 NET_TIMEOUT = 8.0
 SLACK_ID_RE = re.compile(r"^[UVW][A-Z0-9]{2,}$")
@@ -87,6 +94,22 @@ class Check:
 
 # ------------------------------------------------------------------ local tier
 SETTINGS_URL = "/admin/settings"
+# Every fix link lands on the ROW that fixes it. Settings is one page now, so
+# an anchor is enough; these ids are rendered by admin_settings.html and a test
+# holds the two together (tests/test_settings_page.py).
+FIX_TV = f"{SETTINGS_URL}#tv-display"
+FIX_SLACK = f"{SETTINGS_URL}#slack"
+FIX_MESSAGES = f"{SETTINGS_URL}#late-list"   # the alerts_enabled switch
+FIX_NUDGES = f"{SETTINGS_URL}#nudges"
+FIX_PUBLIC_URL = f"{SETTINGS_URL}#public-url"
+PEOPLE_URL = "/admin/users"
+
+
+def person_url(uid: int) -> str:
+    """A problem that lives on one person opens that person's drawer."""
+    return f"{PEOPLE_URL}?open={uid}#usr-{uid}"
+
+
 ORPHANS_LISTED = 8   # unowned metrics named on the check before "and N more"
 
 
@@ -114,10 +137,10 @@ def _check_people(con: sqlite3.Connection) -> Check:
     if not n:
         return Check("people", "People", BLOCKED,
                      "No active accounts that can enter numbers.",
-                     "/admin/users", "Add users")
+                     PEOPLE_URL, "Add a person")
     return Check("people", "People", OK,
                  f"{n} active {'account' if n == 1 else 'accounts'} can enter numbers.",
-                 "/admin/users", "Users")
+                 PEOPLE_URL, "People")
 
 
 def _check_metrics(con: sqlite3.Connection) -> Check:
@@ -128,14 +151,14 @@ def _check_metrics(con: sqlite3.Connection) -> Check:
                      "/admin/metrics", "Add metrics")
     return Check("metrics", "Metrics", OK,
                  f"{len(rows)} live {'metric' if len(rows) == 1 else 'metrics'}.",
-                 "/admin/metrics", "Sections & metrics")
+                 "/admin/metrics", "Metrics")
 
 
 def _check_dris(con: sqlite3.Connection) -> Check:
     rows = _live_metrics(con)
     if not rows:
-        return Check("dris", "Owners (DRI)", BLOCKED, "No metrics to own yet.",
-                     "/admin/metrics", "Sections & metrics")
+        return Check("dris", "Owners", BLOCKED, "No metrics to own yet.",
+                     "/admin/metrics", "Metrics")
     # Hidden sections are off the board and out of the sweeps, so they are not
     # counted here either - the same scope as _live_metrics.
     orphans = [m for m in admin_ops.orphaned_metrics(con) if m["is_enabled"]]
@@ -151,14 +174,14 @@ def _check_dris(con: sqlite3.Connection) -> Check:
         if len(orphans) > ORPHANS_LISTED:
             items += ({"name": f"and {len(orphans) - ORPHANS_LISTED} more", "state": WARN,
                        "url": "/admin/metrics", "detail": ""},)
-        return Check("dris", "Owners (DRI)", WARN,
+        return Check("dris", "Owners", WARN,
                      f"{len(orphans)} of {len(rows)} metrics "
-                     f"{'has' if len(orphans) == 1 else 'have'} no active DRI. Nobody "
+                     f"{'has' if len(orphans) == 1 else 'have'} no active owner. Nobody "
                      "is nudged for them and nobody is named when they go red.",
                      "/admin/metrics", "Assign owners", items=items)
-    return Check("dris", "Owners (DRI)", OK,
-                 f"Every one of the {len(rows)} live metrics has a DRI.",
-                 "/admin/metrics", "Sections & metrics")
+    return Check("dris", "Owners", OK,
+                 f"Every one of the {len(rows)} live metrics has an owner.",
+                 "/admin/metrics", "Metrics")
 
 
 TARGET_LEAD_DAYS = 14   # warn this long before a quarter that has no targets yet
@@ -223,7 +246,7 @@ def _check_targets(con: sqlite3.Connection, now: datetime) -> list[Check]:
 def _check_slack_credentials(con: sqlite3.Connection) -> Check:
     bot = dbm.get_setting(con, "slack_bot_token") or ""
     hook = dbm.get_setting(con, "slack_webhook_url") or ""
-    fix = (f"{SETTINGS_URL}#slack", "Slack settings")
+    fix = (FIX_SLACK, "Slack settings")
     if not bot and not hook:
         return Check("slack_credentials", "Slack credentials", BLOCKED,
                      "Neither a bot token nor a webhook is set, so no Slack "
@@ -246,7 +269,7 @@ def _check_slack_channel(con: sqlite3.Connection) -> Check:
     bot = dbm.get_setting(con, "slack_bot_token") or ""
     hook = (dbm.get_setting(con, "slack_webhook_url") or "").strip()
     channel = dbm.get_setting(con, "slack_channel_id") or ""
-    fix = (f"{SETTINGS_URL}#slack", "Slack settings")
+    fix = (FIX_SLACK, "Slack settings")
     if hook and urlparse(hook).netloc != "hooks.slack.com":
         return Check("slack_channel", "Team alert channel", BLOCKED,
                      "The webhook URL is not a Slack incoming webhook (those "
@@ -283,7 +306,7 @@ def _check_alerts_switch(con: sqlite3.Connection) -> Check:
         "On. The summary, red and stale sweeps deliver." if on else
         "Off. Every sweep returns before sending - summary, red, stale and "
         "nudges alike.",
-        f"{SETTINGS_URL}#slack", "Slack settings")
+        FIX_MESSAGES, "Turn it on")
 
 
 def _check_nudges_switch(con: sqlite3.Connection) -> Check:
@@ -292,17 +315,18 @@ def _check_nudges_switch(con: sqlite3.Connection) -> Check:
     if on and not master:
         return Check("nudges_enabled", "Check-in nudges", BLOCKED,
                      "On, but the master switch above is off, so nothing is sent. "
-                     "Both have to be on.", f"{SETTINGS_URL}#nudges", "Nudge settings")
-    return Check("nudges_enabled", "Check-in nudges", OK if on else WARN,
-                 "On. DRIs are messaged before they are late." if on else
+                     "Both have to be on.", FIX_MESSAGES, "Turn it on")
+    # Off is a choice (OFF, grey): some teams only want the Wednesday list.
+    return Check("nudges_enabled", "Check-in nudges", OK if on else OFF,
+                 "On. Owners are messaged before they are late." if on else
                  "Off. People are told only after the Wednesday deadline, by the "
-                 "stale sweep.", f"{SETTINGS_URL}#nudges", "Nudge settings")
+                 "stale sweep.", FIX_NUDGES, "Reminder settings")
 
 
 def _check_public_base_url(con: sqlite3.Connection) -> Check:
     url = (dbm.get_setting(con, "public_base_url") or "").strip()
     nudges = dbm.get_setting(con, "nudges_enabled", "0") == "1"
-    fix = (f"{SETTINGS_URL}#nudges", "Set the public URL")
+    fix = (FIX_PUBLIC_URL, "Set the web address")
     if url:
         return Check("public_base_url", "Public base URL", OK,
                      f"{url} - check-in links point here.", *fix)
@@ -315,18 +339,18 @@ def _check_public_base_url(con: sqlite3.Connection) -> Check:
 
 def _check_signing_secret(con: sqlite3.Connection) -> Check:
     secret = dbm.get_setting(con, "slack_signing_secret") or ""
-    fix = (f"{SETTINGS_URL}#slack", "Slack settings")
+    fix = (FIX_SLACK, "Slack settings")
     if secret:
         return Check("signing_secret", "Slack signing secret", OK,
                      "Set. Typed replies are verified and accepted.", *fix)
-    return Check("signing_secret", "Slack signing secret", WARN,
+    return Check("signing_secret", "Slack signing secret", OFF,
                  "Not set, so typed replies are rejected unverified. The link in "
                  "each DM still works.", *fix)
 
 
 def _check_channel_coverage(con: sqlite3.Connection) -> Check:
     people = _nudge_recipients(con)
-    fix = ("/admin/users", "Users")
+    fix = (PEOPLE_URL, "People")
     can_match = bool(dbm.get_setting(con, "slack_bot_token"))
     actions = ((Action("Match Slack IDs from email", "/admin/status/match-ids"),)
                if can_match else ())
@@ -335,7 +359,10 @@ def _check_channel_coverage(con: sqlite3.Connection) -> Check:
                      "No metric has an owner, so a nudge has nobody to go to.",
                      *fix)
     ready = {u["id"] for u in people if channels.ready(con, u)}
-    items = tuple({"name": u["display_name"],
+    items = tuple({"name": u["display_name"], "uid": u["id"],
+                   "url": person_url(u["id"]),
+                   "channel": channels.user_channel(u),
+                   "has_address": bool(_address_of(u)),
                    "state": OK if u["id"] in ready else BLOCKED,
                    "detail": (f"{channels.LABELS[channels.user_channel(u)]} - "
                               f"{_address_of(u) or 'no address set'}")}
@@ -364,7 +391,7 @@ def _check_reset_delivery(con: sqlite3.Connection) -> Check:
     counts every active user, not just metric owners - viewers sign in too -
     and only PRIVATE channels count, because a reset link in a shared Teams or
     Google Chat space is a link anyone on the team can use."""
-    fix = ("/admin/users", "Users")
+    fix = (PEOPLE_URL, "People")
     people = con.execute(
         "SELECT * FROM users WHERE is_active = 1 ORDER BY display_name").fetchall()
     if not people:
@@ -374,9 +401,10 @@ def _check_reset_delivery(con: sqlite3.Connection) -> Check:
         return Check("reset_delivery", "Self-serve password reset", WARN,
                      "No public base URL, so a reset link has no address to "
                      "point at and none is sent. Everyone needs an admin.",
-                     f"{SETTINGS_URL}#nudges", "Set the public URL")
+                     FIX_PUBLIC_URL, "Set the web address")
     reachable = {u["id"] for u in people if channels.deliver_secret(con, u)}
-    items = tuple({"name": u["display_name"],
+    items = tuple({"name": u["display_name"], "uid": u["id"],
+                   "url": person_url(u["id"]),
                    "state": OK if u["id"] in reachable else WARN,
                    "detail": (f"{channels.LABELS[channels.user_channel(u)]}"
                               + ("" if u["id"] in reachable else
@@ -413,10 +441,10 @@ def _check_display_token(con: sqlite3.Connection) -> Check:
     if not token:
         return Check("display_token", "TV display", BLOCKED,
                      "No display token, so /tv has nothing to redirect to.",
-                     f"{SETTINGS_URL}#tv-display", "TV display")
+                     FIX_TV, "TV display")
     return Check("display_token", "TV display", OK,
                  "Live. The TV opens /tv and the token is resolved server-side.",
-                 f"{SETTINGS_URL}#tv-display", "TV display")
+                 FIX_TV, "TV display")
 
 
 def _check_api_tokens(con: sqlite3.Connection, now: datetime) -> Check:
@@ -425,7 +453,7 @@ def _check_api_tokens(con: sqlite3.Connection, now: datetime) -> Check:
              AND (expires_at IS NULL OR expires_at > datetime('now'))""").fetchall()
     fix = ("/admin/tokens", "API tokens")
     if not rows:
-        return Check("api_tokens", "API tokens", WARN,
+        return Check("api_tokens", "API tokens", OFF,
                      "None. The JSON API and the Claude connector both need one.",
                      *fix)
     used = [r["last_used_at"] for r in rows if r["last_used_at"]]
@@ -464,6 +492,11 @@ NETWORK_LABELS = {
     "slack_token": "Bot token and workspace",
     "slack_channel": "Bot is in the alert channel",
     "slack_members": "Member IDs resolve",
+}
+NETWORK_FIX = {
+    "slack_token": (FIX_SLACK, "Slack settings"),
+    "slack_channel": (FIX_SLACK, "Slack settings"),
+    "slack_members": (PEOPLE_URL, "People"),
 }
 
 
@@ -581,6 +614,7 @@ def verify_members(con: sqlite3.Connection, now: datetime,
         if not ok:
             bad += 1
             items.append({"name": u["display_name"], "state": BLOCKED,
+                          "uid": u["id"], "url": person_url(u["id"]),
                           "detail": f"{mid} - Slack: {payload.get('error', 'unknown')}"})
             continue
         member = payload.get("user") or {}
@@ -589,15 +623,18 @@ def verify_members(con: sqlite3.Connection, now: datetime,
         if team_id and their_team and their_team != team_id:
             foreign += 1
             items.append({"name": u["display_name"], "state": WARN,
+                          "uid": u["id"], "url": person_url(u["id"]),
                           "detail": f"{mid} resolves to {who}, but in another "
                                     "workspace - a Slack Connect account, not a "
                                     "colleague. DMs will not arrive."})
         elif member.get("deleted"):
             bad += 1
             items.append({"name": u["display_name"], "state": BLOCKED,
+                          "uid": u["id"], "url": person_url(u["id"]),
                           "detail": f"{mid} is a deactivated Slack account."})
         else:
             items.append({"name": u["display_name"], "state": OK,
+                          "uid": u["id"], "url": person_url(u["id"]),
                           "detail": f"{mid} - {who}"})
     ids = f"{len(people)} member {'ID' if len(people) == 1 else 'IDs'}"
     if bad:
@@ -630,14 +667,15 @@ def network_checks(con: sqlite3.Connection, now: datetime) -> list[Check]:
     out = []
     for key, label in NETWORK_LABELS.items():
         c = cached(con, key)
+        fix = NETWORK_FIX[key]
         if not c:
-            out.append(Check(key, label, UNCHECKED, "Not checked yet."))
+            out.append(Check(key, label, UNCHECKED, "Not checked yet.", *fix))
             continue
         at = _parse_utc(c.get("at"))
         detail = c.get("detail", "")
         if at:
             detail = f"{detail} Checked {ago(at, now)}."
-        out.append(Check(key, label, c.get("state", UNCHECKED), detail,
+        out.append(Check(key, label, c.get("state", UNCHECKED), detail, *fix,
                          items=tuple(c.get("items") or ())))
     return out
 
@@ -647,6 +685,78 @@ def blocked_count(con: sqlite3.Connection, now: datetime) -> int:
     reading the cache is a settings lookup, so this stays network-free."""
     checks = local_checks(con, now) + network_checks(con, now)
     return sum(1 for c in checks if c.state == BLOCKED)
+
+
+def sort_checks(checks: list[Check]) -> list[Check]:
+    """Blocked, then check, then not used, then working. Stable, so the
+    dependency order still holds inside each band."""
+    return sorted(checks, key=lambda c: ORDER.get(c.state, 1))
+
+
+# ------------------------------------------------------- the Needs-fixing strip
+# One plain sentence per blocked thing, for Settings' "Needs fixing" strip. The
+# Status page keeps the long detail; this is what a busy admin reads.
+PLAIN = {
+    "people": "Nobody can add numbers yet. Add a person.",
+    "metrics": "There are no numbers on the board yet.",
+    "display_token": "The TV has no link yet.",
+    "slack_credentials": "Slack is not connected, so no messages go out.",
+    "alerts_enabled": "Messages are switched off, so Scorecard sends nothing.",
+    "nudges_enabled": "Monday reminders are on, but messages are switched off.",
+    "public_base_url": "Reminder links need the web address.",
+    "channel_coverage": "Nobody can get reminders yet.",
+    "slack_token": "Slack did not accept the bot token.",
+    "slack_channel": "The Slack bot is not in the team channel.",
+    "slack_members": "Some Slack IDs do not work.",
+}
+# A blocked check that only repeats another one is left out of the strip.
+SAME_AS = {"dris": "metrics", "slack_channel": "slack_credentials"}
+PEOPLE_LISTED = 4
+
+
+def _person_line(check_key: str, item: dict) -> str:
+    name = item["name"]
+    if check_key == "slack_members":
+        return f"{name}'s Slack ID does not work."
+    if item.get("channel", "slack") == "slack" and not item.get("has_address"):
+        return f"{name} has no Slack ID, so gets no reminders."
+    label = channels.LABELS.get(item.get("channel", ""), "message")
+    return f"{name} gets no reminders: {label} is not set up."
+
+
+def needs_fixing(con: sqlite3.Connection, now: datetime) -> list[dict]:
+    """Every blocked thing as {text, url}: one line per blocked check, except
+    that a check about people gives one line per stuck person instead."""
+    checks = local_checks(con, now) + network_checks(con, now)
+    blocked_keys = {c.key for c in checks if c.state == BLOCKED}
+    out: list[dict] = []
+    people: list[dict] = []
+    for c in checks:
+        # A check about people names each person who is stuck, linking to
+        # their drawer: "Bo has no Slack ID" is a job, "nobody can get
+        # reminders" is a mood.
+        stuck = [i for i in c.items if i.get("state") == BLOCKED and i.get("uid")]
+        if c.key == "channel_coverage" and "slack_credentials" in blocked_keys:
+            # Slack itself is not connected: that one line comes first, and
+            # every Slack user would otherwise be listed for the same reason.
+            stuck = [i for i in stuck if i.get("channel") != "slack"]
+            if not stuck:
+                continue
+        if c.key in ("channel_coverage", "slack_members") and stuck:
+            people += [{"key": c.key, "text": _person_line(c.key, i),
+                        "url": i.get("url") or PEOPLE_URL} for i in stuck]
+        elif c.state == BLOCKED:
+            if SAME_AS.get(c.key) in blocked_keys:
+                continue
+            out.append({"key": c.key, "text": PLAIN.get(c.key, f"{c.label}: {c.detail}"),
+                        "url": c.fix_url or "/admin/status"})
+    if len(people) > PEOPLE_LISTED:
+        rest = len(people) - PEOPLE_LISTED
+        people = people[:PEOPLE_LISTED] + [{
+            "key": "people_more", "url": PEOPLE_URL,
+            "text": f"And {rest} more {'person' if rest == 1 else 'people'} "
+                    "who get no reminders."}]
+    return out + people
 
 
 # ------------------------------------------------------- match IDs from email

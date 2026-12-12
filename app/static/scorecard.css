@@ -679,7 +679,11 @@ tr.token-prior td:first-child { padding-left: 24px; }
 }
 .status-row:last-child { border-bottom: none; }
 /* The chip is the column you scan, so it keeps its width whatever it says. */
-.status-row > .chip { flex: none; width: 76px; text-align: center; margin-top: 1px; }
+.status-row > .chip { flex: none; width: 96px; text-align: center; margin-top: 1px; }
+/* Working and Not-used rows fold away, so the open list is what needs you. */
+.status-fold { border-top: 1px solid var(--cloud); padding: 10px 0 0; margin-top: 4px; }
+.status-fold summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-light); padding: 4px 0; }
+.status-fold summary:hover { color: var(--accent-hover); }
 .status-body { flex: 1; min-width: 0; }
 .status-label { font-size: 14px; font-weight: 500; color: var(--ink); }
 .status-detail { font-size: 12.5px; color: var(--slate); margin-top: 2px; line-height: 1.5; }
@@ -1705,18 +1709,228 @@ th.subtotal.first, td.subtotal.first { border-left: 1px solid var(--pearl); }
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   padding-top: 16px; margin-top: 4px; border-top: 1px solid var(--cloud);
 }
-
-/* Settings groups. Third-level nav, so it reads as quieter than .subnav. */
-.stabs { display: flex; gap: 2px; margin: 0 0 18px; border-bottom: 1px solid var(--cloud); }
-.stabs a {
-  padding: 8px 14px 9px; font-size: 13px; font-weight: 500;
-  color: var(--slate); text-decoration: none; border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  transition: color 160ms var(--ease), border-color 160ms var(--ease);
+.tg-qpick .set-inline { font-size: 13px; color: var(--ink-light); }
+.tg-missing {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 16px; padding: 10px 14px; margin-bottom: 14px;
+  background: var(--amber-subtle); color: var(--amber-deep);
+  border-radius: var(--radius-md); font-size: 13px;
 }
-.stabs a:hover { color: var(--ink); }
-.stabs a.on { color: var(--navy); border-bottom-color: var(--accent); }
+.tg-missing b { font-weight: 600; }
+/* A row that needs a fix says so on the row, and keeps what was typed. */
+.tg tr.tg-err td { background: var(--red-subtle); }
+.tg tr.tg-err td input { border-color: var(--red); }
+.tg-msg { display: block; margin-top: 3px; font-size: 12px; font-weight: 600; color: var(--red-deep); }
+.tg-errsum { font-size: 13px; font-weight: 600; color: var(--red-deep); }
+.tg-hint { margin: 10px 0 0; }
 
+/* ---------- Settings: one page of groups (no tabs) ----------
+   Search, a "Needs fixing" strip, a sticky index, then one card per group
+   with one row per setting. Switches save on tap and say "Saved" beside
+   themselves; set-once connections fold at the bottom. */
+.set-head { margin-bottom: 12px; }
+.set-find { position: relative; max-width: 460px; margin-top: 14px; }
+.set-find label { position: absolute; left: -9999px; }
+.set-find svg { position: absolute; left: 12px; top: 12px; width: 20px; height: 20px; color: var(--slate); }
+.set-find input {
+  width: 100%; max-width: none; height: 44px; padding: 0 12px 0 40px;
+  border: 1px solid var(--silver); border-radius: var(--radius-md);
+  font: inherit; font-size: 14px; background: #fff; color: var(--ink);
+}
+.set-none { margin: 10px 0 0; font-size: 13px; }
+.set-fixes { margin: 0 0 22px; max-width: 1078px; }
+.set-fixstrip {
+  padding: 12px 18px 6px; border-radius: var(--radius-lg);
+  border: 1px solid var(--red-subtle); background: var(--red-subtle);
+}
+.set-fixstrip h2 {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 8px;
+  font-size: 15px; font-weight: 600; color: var(--red-deep);
+}
+.set-fixstrip h2 svg { width: 20px; height: 20px; flex: none; }
+.set-fix {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px 16px; padding: 8px 0; border-top: 1px solid var(--red-subtle);
+  font-size: 14px; color: var(--ink);
+}
+.set-fix .btn { flex: none; min-height: 36px; display: inline-flex; align-items: center; padding: 0 16px; }
+.set-allgood { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; color: var(--green-deep); }
+.set-allgood svg { width: 18px; height: 18px; }
+
+.set-layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 28px; }
+.set-idx {
+  flex: 1 1 150px; max-width: 190px; display: flex; flex-direction: column; gap: 2px;
+  position: sticky; top: 16px;
+}
+.set-idx-head {
+  font-size: 11.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--slate); padding: 0 10px 6px;
+}
+.set-idx a {
+  display: flex; align-items: center; min-height: 32px; padding: 0 10px;
+  border-radius: var(--radius-md); font-size: 13.5px; font-weight: 500;
+  color: var(--ink-light); text-decoration: none;
+}
+.set-idx a:hover { background: var(--pearl); color: var(--navy); }
+.set-groups { flex: 999 1 520px; min-width: 0; max-width: 860px; }
+.set-group {
+  background: #fff; border: 1px solid var(--cloud); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card); margin-bottom: 16px; overflow: hidden;
+  scroll-margin-top: 16px;
+}
+.set-ghead { padding: 16px 20px 12px; }
+.set-ghead h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--navy); }
+.set-ghead p { margin: 0; font-size: 13px; color: var(--slate); }
+.set-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px;
+  padding: 14px 20px; border-top: 1px solid var(--pearl); scroll-margin-top: 16px;
+}
+.set-row:target, .set-conn:target { box-shadow: inset 3px 0 0 var(--accent); }
+.set-row > .set-form { display: contents; }
+.set-text { flex: 1 1 260px; min-width: 0; }
+.set-label { font-size: 14px; font-weight: 500; color: var(--ink); }
+.set-label label { display: inline; margin: 0; font-size: 14px; color: var(--ink); }
+.set-label .chip { margin-left: 6px; vertical-align: 1px; }
+.set-hint { font-size: 12.5px; color: var(--slate); line-height: 1.5; }
+.set-hint a { color: var(--accent-hover); }
+.set-warn { margin-top: 4px; font-size: 12.5px; font-weight: 600; color: var(--red-deep); }
+.set-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0; }
+.set-ctl.set-wide { flex: 1 1 100%; }
+.set-grow { flex: 1; }
+.set-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 8px 0 0; }
+.set-inline { display: inline; margin: 0; font-size: 13.5px; font-weight: 400; color: var(--ink); }
+.set-ctl input, .set-ctl select, .set-sub select, .set-field input { margin: 0; }
+/* .set-row in front: the base input[type=...] rule is (0,1,1) and width:100%. */
+.set-row .set-select { width: auto; max-width: 260px; height: 36px; padding: 0 10px; }
+.set-row .set-num { width: 84px; height: 36px; }
+.set-row .set-num-wide { width: 130px; }
+.set-time { width: 118px; height: 36px; font: inherit; font-size: 13.5px; padding: 0 8px;
+  border: 1px solid var(--cloud); border-radius: var(--radius-md); }
+.set-row .set-month { width: 160px; height: 36px; }
+.set-row .set-text-in { width: 300px; height: 36px; }
+.set-code {
+  padding: 7px 10px; border-radius: var(--radius-md); background: var(--ivory);
+  color: var(--ink-light); font-family: ui-monospace, Menlo, monospace; font-size: 12.5px;
+  max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.set-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
+.set-check { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; margin: 0;
+  font-size: 13.5px; font-weight: 400; color: var(--ink); }
+.set-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--navy); }
+.set-saved {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12.5px; font-weight: 600; color: var(--green-deep);
+  animation: saved-fade 6s ease-in forwards;
+}
+.set-saved svg { width: 16px; height: 16px; }
+.set-result { font-size: 12.5px; font-weight: 600; }
+.set-result.ok { color: var(--green-deep); }
+.set-result.err { color: var(--red-deep); }
+.set-result a { color: inherit; }
+
+/* The switch: a real checkbox, so it submits, focuses and reads out as one. */
+.sw { position: relative; display: inline-flex; margin: 0; cursor: pointer; }
+.sw input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.sw-track {
+  position: relative; width: 52px; height: 30px; border-radius: 15px;
+  background: var(--silver); transition: background 160ms var(--ease);
+}
+.sw-track::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px;
+  border-radius: 12px; background: #fff; transition: left 160ms var(--ease);
+}
+.sw input:checked + .sw-track { background: var(--green-deep); }
+.sw input:checked + .sw-track::after { left: 25px; }
+.sw input:focus-visible + .sw-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sw-word { width: 24px; font-size: 13px; font-weight: 600; color: var(--ink-light); }
+
+/* Two-way choice (Admins only / Everyone). */
+.seg { display: inline-flex; border: 1px solid var(--mist); border-radius: var(--radius-md); overflow: hidden; }
+.seg label { margin: 0; position: relative; }
+.seg input { position: absolute; opacity: 0; }
+.seg span { display: flex; align-items: center; height: 36px; padding: 0 14px;
+  font-size: 13px; font-weight: 600; color: var(--navy); cursor: pointer; }
+.seg input:checked + span { background: var(--navy); color: #fff; }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* Folds inside a row: a quiet orange link with a chevron. */
+.set-more { flex: 1 1 100%; }
+.set-text .set-more { flex: none; }
+.set-more > summary {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 28px; list-style: none;
+  font-size: 12.5px; font-weight: 600; color: var(--accent-hover); cursor: pointer;
+}
+.set-more > summary::-webkit-details-marker { display: none; }
+.set-chev { width: 14px; height: 14px; flex: none; transition: transform 160ms var(--ease); }
+details[open] > summary .set-chev { transform: rotate(90deg); }
+.set-more.set-full > summary { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--ink); }
+.set-more.set-full > summary .set-chev { color: var(--accent-hover); }
+.set-more.set-full > summary .set-hint { font-weight: 400; flex-basis: 100%; padding-left: 18px; }
+.set-more[open] { padding-bottom: 4px; }
+.set-more .ceo-slots, .set-more .bd-slot, .set-more .tvprev { margin-left: 18px; }
+
+.set-checklist { flex: 1 1 100%; list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; color: var(--ink); }
+.set-checklist li { padding-left: 24px; position: relative; }
+.set-checklist li::before {
+  content: ""; position: absolute; left: 4px; top: 5px; width: 6px; height: 11px;
+  border: solid var(--green-deep); border-width: 0 2.4px 2.4px 0; transform: rotate(45deg);
+}
+.set-checklist b { font-weight: 600; }
+
+/* "Are you sure" before Screenshot mode (ScreenshotConfirm mockup). */
+.set-confirm {
+  width: min(440px, calc(100vw - 32px)); padding: 24px; border: none;
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-floating); color: var(--ink);
+}
+.set-confirm::backdrop { background: rgba(15,26,46,0.45); }
+.set-confirm h2 { margin: 0; font-size: 18px; font-weight: 600; color: var(--navy); }
+.set-confirm p { margin: 8px 0 20px; color: var(--ink-light); font-size: 14px; }
+.set-confirm-btns { display: flex; justify-content: flex-end; gap: 8px; }
+.set-confirm-btns .btn { min-height: 44px; padding: 0 18px; font-weight: 600; }
+
+/* Connections: one tappable line each, with a chip that says if it is used. */
+.set-conn { display: block; border-top: 1px solid var(--pearl); scroll-margin-top: 16px; }
+.set-conn > summary, .set-link {
+  display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 20px;
+  list-style: none; cursor: pointer; font-size: 14px; font-weight: 500; color: var(--ink);
+  text-decoration: none;
+}
+.set-conn > summary::-webkit-details-marker { display: none; }
+.set-conn > summary .set-chev { width: 16px; height: 16px; }
+.set-conn-name { flex: 1; }
+.set-link { padding-left: 46px; }
+.set-link:hover, .set-conn > summary:hover { background: var(--warm-white); }
+.set-go { font-size: 12.5px; font-weight: 600; color: var(--accent-hover); }
+.set-conn-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 20px 18px 46px; }
+.set-conn-body form { display: flex; flex-direction: column; gap: 12px; margin: 0; }
+.set-conn-body .flash { margin: 0; }
+.set-field label { margin: 0 0 4px; font-size: 13px; color: var(--ink); }
+.set-field input { max-width: 360px; height: 36px; }
+.set-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.set-steps { margin: 6px 0 0 18px; padding-left: 18px; font-size: 13px; color: var(--ink-light);
+  display: flex; flex-direction: column; gap: 4px; }
+
+/* Screenshot mode banner, on every page while it is on. Orange, not red:
+   nothing is broken, but nobody may mistake the board for real numbers. */
+.shot-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 10px 16px; margin: -8px 0 16px; padding: 10px 24px;
+  background: var(--accent); color: var(--navy-deep);
+  border-radius: var(--radius-md); font-size: 15px; line-height: 1.4;
+}
+.shot-banner > svg { width: 24px; height: 24px; flex: none; }
+.shot-banner b { font-weight: 600; }
+.shot-real { display: block; font-weight: 600; margin-top: 2px; }
+.shot-banner form { margin: 0; }
+.shot-banner .btn { min-height: 40px; padding: 0 18px; background: var(--navy-deep); font-weight: 600; font-size: 14px; }
+
+.tok-once { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tok-once .mono { word-break: break-all; }
+.tok-empty { padding: 8px 0 4px; }
+.tok-empty p { margin: 0 0 4px; }
+.tok-form { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.tok-form input, .tok-form select { margin: 0; }
 .tok-help { border-top: 1px solid var(--cloud); margin-top: 18px; padding-top: 12px; }
 .tok-help summary {
   cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-light);
@@ -1801,6 +2015,15 @@ th.subtotal.first, td.subtotal.first { border-left: 1px solid var(--pearl); }
   display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin-top: 12px;
 }
 .usr-addform .note { flex-basis: 100%; margin: 0; }
+.usr-addform input, .usr-addform select { margin: 0; }
+.usr-temp { display: flex; flex-direction: column; gap: 10px; }
+.usr-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.usr-next form { margin: 0; }
+.usr-saved { margin: 12px 8px 0; font-size: 12.5px; font-weight: 600; color: var(--green-deep); }
+.usr-check { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px;
+  font-weight: 400; color: var(--ink); }
+.usr-check input { width: auto; margin: 0; }
+.usr-wrap { overflow-x: auto; }
 
 /* ---------- sections & metrics ---------- */
 .met-bar { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 16px; flex-wrap: wrap; }
@@ -1820,6 +2043,31 @@ th.subtotal.first, td.subtotal.first { border-left: 1px solid var(--pearl); }
 .met-quick label { margin: 0; font-size: 12px; font-weight: 600; color: var(--navy); }
 .met-quick input[type=text] { margin: 0; flex: 1 1 220px; max-width: 320px; }
 .met-quick select { margin: 0; width: auto; }
+.met-quick-msg { flex-basis: 100%; font-size: 12.5px; font-weight: 600; }
+.met-quick-msg.ok { color: var(--green-deep); }
+.met-quick-msg.err { color: var(--red-deep); }
+/* The message for the row you just changed, on that row. */
+.met-done { display: block; margin-top: 2px; font-size: 12px; font-weight: 600;
+  color: var(--green-deep); }
+.met-done a { color: var(--accent-hover); }
+.met-done-bar { margin: -6px 0 10px; font-size: 12.5px; font-weight: 600; color: var(--green-deep); }
+.met-undo {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px 14px; padding: 8px 12px; margin-bottom: 10px; font-size: 13px;
+  background: var(--ivory); border-radius: var(--radius-md); scroll-margin-top: 16px;
+}
+.met-undo form { margin: 0; }
+.met tr[id] { scroll-margin-top: 16px; }
+/* Edit one metric: the everyday fields first, set-once ones folded. */
+.met-edit { max-width: 560px; }
+.met-edit .me-check { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px;
+  font-weight: 400; color: var(--ink); font-size: 13px; }
+.met-edit .me-check input { width: auto; margin-top: 2px; }
+.me-more { margin-top: 16px; border-top: 1px solid var(--cloud); padding-top: 10px; }
+.me-more summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-light); }
+.me-btns { margin-top: 16px; display: flex; gap: 10px; }
+.me-archive { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--cloud); }
 .section-add { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--accent); text-decoration: none; }
 .section-add:hover { text-decoration: underline; }
 .met-arch-link { margin-left: auto; font-size: 12px; color: var(--accent); text-decoration: none; }
@@ -1904,6 +2152,7 @@ th.subtotal.first, td.subtotal.first { border-left: 1px solid var(--pearl); }
 .chip.src-manual { background: var(--green-subtle); color: var(--green-deep); }
 .chip.src-slack  { background: var(--pearl); color: var(--ink-light); }
 .chip.src-api    { background: var(--amber-subtle); color: var(--amber-deep); font-weight: 600; }
+.chip.src-telegram, .chip.src-sms, .chip.src-whatsapp { background: var(--pearl); color: var(--ink-light); }
 
 /* ---------- 1-3-1: the evidence, then the form ---------- */
 .oto-panel { max-width: 720px; }
@@ -2403,4 +2652,49 @@ dialog.ceo-dlg { width: 520px; }
   /* 1-3-1: the boxes are the job; the weeks wrap under one line of evidence. */
   .oto-weeks li { min-width: 56px; }
   .oto-panel textarea, .oto-panel input[type=text] { font-size: 16px; }
+
+/* === UX rework: E admin & settings phone === */
+@media (max-width: 760px) {
+  /* Targets: no sideways scroll. The evidence columns go; the two boxes stay. */
+  .tg .tg-ev { display: none; }
+  .tg-wrap { overflow-x: visible; }
+  .tg td, .tg th { padding: 7px 4px; }
+  .tg th { white-space: normal; }
+  .tg td input { width: 76px; height: 40px; }
+  .tg-qpick { flex-wrap: wrap; }
+  /* Metrics: name and owner are what a phone needs; type, writer and the
+     reorder arrows wait for a desk. */
+  .met .ord, .met .met-type, .met .met-writer { display: none; }
+  .met select.met-owner { min-width: 9em; }
+  .met td, .met th { padding: 7px 4px; }
+  /* Archive lives on the Edit page too; on a phone the row keeps just Edit. */
+  .met-actions form { display: none; }
+  /* People: name, what they can do, and Manage. The rest is in the drawer. */
+  .usr .usr-sm-hide { display: none; }
+  .usr td, .usr th { padding: 9px 4px; }
+  .usr-grid { padding: 12px 0 14px; }
+  .usr-notify input, .usr-notify select { width: 100%; }
+  /* Settings: the index becomes a row of chips above the groups. */
+  .set-layout { display: block; }
+  .set-idx { position: static; max-width: none; flex-direction: row; flex-wrap: wrap;
+    gap: 6px; margin-bottom: 14px; }
+  .set-idx-head { flex-basis: 100%; padding: 0 0 2px; }
+  .set-idx a { min-height: 36px; padding: 0 12px; border: 1px solid var(--cloud); background: #fff; }
+  .set-row { padding: 14px 16px; }
+  .set-ghead { padding: 14px 16px 10px; }
+  /* A switch stays beside its words; wide controls still wrap below. */
+  .set-text { flex: 1 1 55%; }
+  .set-ctl { max-width: 100%; min-width: 0; }
+  .set-code { max-width: 100%; flex: 1 1 100%; }
+  .set-row .set-text-in { width: 100%; }
+  .set-conn > summary, .set-link { padding: 0 16px; }
+  .set-link { padding-left: 42px; }
+  .set-conn-body { padding: 4px 16px 18px 16px; }
+  .set-fix .btn, .set-ctl .btn { min-height: 44px; }
+  .shot-banner { margin: -8px -4px 14px; padding: 12px 16px; justify-content: flex-start;
+    font-size: 14px; }
+  .shot-banner > svg { width: 22px; height: 22px; }
+  /* Status: the chip sits above the words instead of squeezing them. */
+  .status-row { flex-wrap: wrap; }
+  .status-body { flex: 1 1 60%; }
 }

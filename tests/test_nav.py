@@ -50,9 +50,18 @@ def test_rail_holds_four_destinations_not_nine(env):
         assert href not in rail
 
 
-def test_admin_lands_on_health_not_the_metric_editor(env):
+def test_admin_lands_on_settings_while_something_is_broken(env):
+    """A fresh instance has its messages switched off, which is blocked: Admin
+    opens on Settings, whose Needs-fixing strip lists it."""
     r = login(env, "b@x.co").get("/admin", follow_redirects=False)
-    assert r.headers["location"] == "/admin/status"
+    assert r.headers["location"] == "/admin/settings"
+
+
+def test_admin_lands_on_metrics_when_nothing_is_broken(env, monkeypatch):
+    from app import readiness
+    monkeypatch.setattr(readiness, "needs_fixing", lambda con, now: [])
+    r = login(env, "b@x.co").get("/admin", follow_redirects=False)
+    assert r.headers["location"] == "/admin/metrics"
 
 
 def test_admin_screens_carry_their_own_second_level_nav(env):

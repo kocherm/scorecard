@@ -1,0 +1,4 @@
+{# htmx answer to an in-place Settings save: each changed row, swapped by id.
+   The div leads so htmx parses the fragment as plain HTML (see _render_row). #}
+<div hidden></div>
+{% for row in rows %}{% set oob = True %}{% include "_settings_row.html" %}{% endfor %}

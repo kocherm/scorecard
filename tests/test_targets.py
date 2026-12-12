@@ -47,7 +47,8 @@ def env(tmp_path, monkeypatch):
 
 def test_last_quarter_is_on_the_row_you_are_typing_into(env):
     body = env.get(f"/admin/targets?year={Y}&quarter={Q}").text
-    assert "Q1 2026 target" in body and "Q1 2026 actual" in body
+    assert "Last quarter goal<span>Q1 2026</span>" in body
+    assert "Last quarter average<span>Q1 2026</span>" in body
     assert "2 / 4 wks" in body          # hit rate, the fact that drives the number
     assert ">7<" in body or "7" in body  # weekly mean of 10,10,4,4
 
@@ -83,7 +84,12 @@ def test_half_a_target_is_refused(env):
     """baseline scores weeks 1-6 and stretch the rest, so one without the other
     would leave half the quarter scored against nothing."""
     r = env.post("/admin/targets", data={"year": Y, "quarter": Q, "b:1": "8", "s:1": ""})
-    assert r.status_code == 422
+    # 200 with the page, not a JSON 422 that throws the sitting away: the
+    # message sits on the row and the 8 is still in its box.
+    assert r.status_code == 200
+    assert "Add both numbers, or leave both blank." in r.text
+    assert 'name="b:1" data-tg-baseline\n                   value="8"' in r.text
+    assert "1 row needs a fix. Nothing you typed was lost." in r.text
     with dbm.get_db() as con:
         assert con.execute(
             "SELECT COUNT(*) c FROM targets WHERE year=? AND quarter=?", (Y, Q)
@@ -99,3 +105,47 @@ def test_field_names_are_not_authorisation(env):
         con.execute("UPDATE metrics SET archived_at = datetime('now') WHERE id = 1")
     assert env.post("/admin/targets",
                     data={"year": Y, "quarter": Q, "b:1": "8", "s:1": "9"}).status_code == 403
+
+
+@pytest.mark.parametrize("b,s,want", [("$1,500", "$1,800", (1500.0, 1800.0)),
+                                      ("12%", " 15 % ", (12.0, 15.0)),
+                                      ("1 500", "2,000.5", (1500.0, 2000.5))])
+def test_money_commas_and_percent_signs_are_numbers(env, b, s, want):
+    r = env.post("/admin/targets", data={"year": Y, "quarter": Q, "b:1": b, "s:1": s},
+                 follow_redirects=False)
+    assert r.status_code == 303 and "saved=1" in r.headers["location"]
+    with dbm.get_db() as con:
+        t = con.execute("SELECT * FROM targets WHERE metric_id=1 AND year=? AND quarter=?",
+                        (Y, Q)).fetchone()
+    assert (t["baseline_value"], t["stretch_value"]) == want
+
+
+def test_a_word_is_refused_in_place_and_nothing_is_saved(env):
+    with dbm.get_db() as con:
+        con.execute("""INSERT INTO metrics (id, section_id, name, metric_type, rollup,
+                                            start_week, dri_user_id)
+                       VALUES (2,1,'Demos','numeric','sum','2026-01-05',1)""")
+    r = env.post("/admin/targets", data={"year": Y, "quarter": Q, "b:1": "8", "s:1": "9",
+                                          "b:2": "lots", "s:2": "10"})
+    assert r.status_code == 200
+    assert "Type just a number, like 58000." in r.text
+    assert 'value="lots"' in r.text and 'value="9"' in r.text
+    with dbm.get_db() as con:
+        assert con.execute("SELECT COUNT(*) c FROM targets WHERE year=? AND quarter=?",
+                           (Y, Q)).fetchone()["c"] == 0
+
+
+def test_blank_rows_carry_last_quarters_goals_for_quick_fill(env):
+    body = env.get(f"/admin/targets?year={Y}&quarter={Q}").text
+    assert 'data-prev-b="10" data-prev-s="12"' in body
+    assert "Fill blanks from last quarter" in body
+    assert "Goal, weeks 1&ndash;6" in body and "Higher goal, week 7 on" in body
+
+
+def test_parse_number():
+    from app.admin_ops import parse_number
+    assert parse_number("") is None and parse_number("  ") is None
+    assert parse_number("$58,000") == 58000.0
+    for bad in ("abc", "nan", "inf", "1.2.3"):
+        with pytest.raises(ValueError):
+            parse_number(bad)
