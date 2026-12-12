@@ -114,6 +114,8 @@ def test_board_edits_are_outside_the_link_scope(env):
 
 
 def test_one_three_one_only_for_a_metric_you_own(env):
+    with dbm.get_db() as con:
+        dbm.set_setting(con, "oto_enabled", "1")   # the 1-3-1 is off by default
     c = via_link(env, uid=2)
     w = due_week()
     form = {"problem": "p", "option1": "a", "option2": "b", "option3": "c",

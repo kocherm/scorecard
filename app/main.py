@@ -12,7 +12,7 @@ import sqlite3
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time as dt_time, timedelta, timezone
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import quote, quote_plus, unquote, urlsplit
 from functools import partial, wraps
 from pathlib import Path
 from typing import Optional
@@ -37,6 +37,7 @@ from migrate import ux_simplify
 from . import (admin_ops, alerts, ceo as ceom, channels, db as dbm, demo, entry_ops,
                grid as gridm, passkeys, readiness, weeks as wk)
 from . import export as exportm, hints
+from . import features
 from .api import router as api_router
 from .api_docs import router as api_docs_router
 from .mcp import router as mcp_router
@@ -68,6 +69,20 @@ templates.env.filters["plain"] = gridm.plain_value
 # "Why is this red?" - the title/aria-label sentence on each board cell.
 templates.env.globals["cell_hint"] = hints.cell_hint
 templates.env.filters["month_label"] = lambda k: datetime.strptime(k, "%Y-%m").strftime("%b %Y")
+
+
+def _day_label(v) -> str:
+    """"Dec 11" from a date, a datetime or an ISO string ("2026-12-11" or a
+    "2026-12-11 14:03:00" timestamp). Staff screens never show ISO dates."""
+    if isinstance(v, (date, datetime)):
+        return v.strftime("%b %-d")
+    try:
+        return date.fromisoformat(str(v)[:10]).strftime("%b %-d")
+    except ValueError:
+        return str(v)
+
+
+templates.env.filters["day_label"] = _day_label
 # Cache-buster: changes whenever any hand-written static asset does, so a
 # browser never serves a stale scorecard.css or passkey.js after a deploy.
 templates.env.globals["static_v"] = str(int(max(
@@ -304,8 +319,43 @@ def favicon() -> FileResponse:
     return FileResponse(BASE / "static" / "favicon.ico")
 
 
+# A one-shot SENTENCE that survives a redirect or an htmx HX-Refresh ("Saved:
+# Revenue $64,000 for week of Dec 7"): set on the response that saves, shown
+# and cleared by the next render(). It carries text, so it is SIGNED with a
+# per-process key - a cookie planted from a sibling subdomain cannot make this
+# page print words of its choosing. A restart drops a pending message, which
+# costs one sentence. Jinja escapes it on the way out as well.
+NOTE_COOKIE = "scorecard_note"
+_NOTE_KEY = secrets.token_bytes(32)
+
+
+def _note_sig(payload: str) -> str:
+    return hmac.new(_NOTE_KEY, payload.encode(), "sha256").hexdigest()[:32]
+
+
+def set_flash(resp: Response, text: str) -> Response:
+    payload = quote(text[:300], safe="")
+    resp.set_cookie(NOTE_COOKIE, f"{_note_sig(payload)}.{payload}", max_age=60,
+                    path="/", httponly=True, samesite="lax")
+    return resp
+
+
+def _read_note(raw: Optional[str]) -> Optional[str]:
+    sig, _, payload = (raw or "").partition(".")
+    if payload and hmac.compare_digest(sig, _note_sig(payload)):
+        return unquote(payload)
+    return None
+
+
 def render(request: Request, name: str, **ctx) -> HTMLResponse:
-    return templates.TemplateResponse(request, name, ctx)
+    raw = request.cookies.get(NOTE_COOKIE)
+    note = _read_note(raw)
+    if note and not ctx.get("flash"):
+        ctx["flash"] = note
+    resp = templates.TemplateResponse(request, name, ctx)
+    if raw:
+        resp.delete_cookie(NOTE_COOKIE, path="/")
+    return resp
 
 
 # ---------------------------------------------------------------- demo mode
@@ -344,10 +394,30 @@ def _data_actor_id(con: sqlite3.Connection, user: sqlite3.Row) -> Optional[int]:
     return row["id"] if row else None
 
 
+# Machine paths keep FastAPI's JSON errors: their callers read the body.
+_JSON_ERROR_PREFIXES = ("/api/", "/mcp", "/slack/", "/inbound/", "/display", "/tv")
+
+
+def _wants_page(request: Request) -> bool:
+    """A person in a browser who followed a link: show words, not JSON."""
+    return (request.method in ("GET", "HEAD")
+            and not request.headers.get("HX-Request")
+            and not request.url.path.startswith(_JSON_ERROR_PREFIXES))
+
+
 @app.exception_handler(HTTPException)
 async def redirect_handler(request: Request, exc: HTTPException):
     if exc.status_code == 303 and exc.headers and "Location" in exc.headers:
         return RedirectResponse(exc.headers["Location"], status_code=303)
+    if exc.status_code == 403 and _wants_page(request):
+        # A viewer who taps a link meant for editors (a 1-3-1 in Slack, say)
+        # gets a sentence and a way back, not {"detail": "Insufficient role"}.
+        msg = ("You can look at this board, not change it."
+               if exc.detail in (None, "", "Insufficient role", "Forbidden")
+               else str(exc.detail))
+        resp = render(request, "denied.html", message=msg)
+        resp.status_code = 403
+        return resp
     from fastapi.exception_handlers import http_exception_handler
     return await http_exception_handler(request, exc)
 
@@ -759,15 +829,19 @@ def ceo_page(request: Request, rpe: str = "month", user=Depends(require_viewer),
     employee annualized; it is a link, not a setting, so it can be shared."""
     now = datetime.now(timezone.utc)
     vm = gridm.build_grid(con, now)
-    rows = gridm.ceo_rows(con, now, gridm._board_rows(con, vm))
-    ceo = gridm.build_ceo(con, rows)
+    ceo, rows = gridm.ceo_for(con, now, gridm._board_rows(con, vm))
+    # The week each tile SHOWS, so its pencil opens that week and not the
+    # quick editor's default: a tile reading this week's number must not open
+    # last week's.
+    shown_week = {t.slot: (vm.current_week if t.row and t.row.week_note == "this week"
+                           else vm.last_closed).isoformat()
+                  for t in ceo.tiles.values()}
     return render(request, "ceo.html", user=user, vm=vm, active="ceo",
                   ceo=ceo, breakdowns=gridm.build_breakdowns(con, ceo, rows, now),
                   rpe=gridm.build_rpe(con, ceo, now, annual=(rpe == "year")),
-                  breakdown_slots=ceom.BREAKDOWN_SLOTS,
+                  breakdown_slots=ceom.BREAKDOWN_SLOTS, shown_week=shown_week,
                   can_edit=user["role"] in ("editor", "admin"),
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1",
-                  on_tv="ceo" in _enabled_views(real),
+                  demo_on=features.screenshot_mode_on(real, now),
                   display_token=dbm.get_setting(real, "display_token"))
 
 
@@ -795,7 +869,8 @@ def ceo_total_from_breakdown(slot: str, request: Request, week: str = Form(...),
     actor = _data_actor_id(con, _real_actor(request, user))
     dbm.upsert_entry(con, parent_id, w, value_numeric=sum(vals),
                      source="manual", user_id=actor)
-    return RedirectResponse(f"/ceo#bd-{slot}", status_code=303)
+    return set_flash(RedirectResponse(f"/ceo#bd-{slot}", status_code=303),
+                     _saved_line(con, _metric_or_404(con, parent_id), w))
 
 
 def _metric_or_404(con: sqlite3.Connection, metric_id: int) -> sqlite3.Row:
@@ -959,11 +1034,27 @@ def quick_edit_save(metric_id: int, week: str, request: Request,
     if origin in QUICK_ORIGINS:
         # Not the board: there is no row to swap, and a CEO metric may sit in
         # a hidden section _render_row cannot find. One number moves a ring,
-        # a ratio, the margin and the bars, so the page simply reloads.
-        return HTMLResponse("", headers={"HX-Refresh": "true"})
+        # a ratio, the margin and the bars, so the page simply reloads - and
+        # the reload says what was saved (HX-Refresh drops any state, so the
+        # message rides a one-shot cookie).
+        resp = HTMLResponse("", headers={"HX-Refresh": "true"})
+        return set_flash(resp, _saved_line(con, m, w))
     # Empty body for #quickedit (the dialog goes away) plus the refreshed row,
     # which lands by id wherever it is on the board.
     return _render_row(request, con, user, metric_id)
+
+
+def _saved_line(con: sqlite3.Connection, m: sqlite3.Row, w: date) -> str:
+    """"Saved: Revenue $64,000 for week of Dec 7" - read back from the entry,
+    so it states what was stored, not what was typed."""
+    e = con.execute("SELECT value_numeric, value_status FROM entries "
+                    "WHERE metric_id = ? AND week_start = ?",
+                    (m["id"], w.isoformat())).fetchone()
+    if e is None:
+        return f"Cleared: {m['name']} for week of {w.strftime('%b %-d')}"
+    raw = e["value_status"] if m["metric_type"] == "status" else e["value_numeric"]
+    return (f"Saved: {m['name']} {gridm.fmt_value(m['metric_type'], m['unit'], raw)} "
+            f"for week of {w.strftime('%b %-d')}")
 
 
 # ---------------------------------------------------------------- my numbers
@@ -1193,7 +1284,8 @@ def metric_page(metric_id: int, request: Request, year: int = 0, quarter: int = 
                              year or None, quarter or None)
     if mvm is None:
         raise HTTPException(404)
-    otos = con.execute(
+    oto = features.oto_enabled(real)
+    otos = [] if not oto else con.execute(
         """SELECT o.*, u.display_name AS author FROM one_three_ones o
            LEFT JOIN users u ON u.id = o.created_by
            WHERE o.metric_id = ? ORDER BY o.week_start DESC""",
@@ -1203,7 +1295,7 @@ def metric_page(metric_id: int, request: Request, year: int = 0, quarter: int = 
     # "Enter" is only offered to the person whose page it would actually work
     # on: /checkin lists the metrics you own, so an editor who is not the DRI
     # would follow the link and find the metric missing.
-    demo_on = dbm.get_setting(real, "display_demo_data", "0") == "1"
+    demo_on = features.screenshot_mode_on(real, now)
     # Admins re-own the metric right here, where its owner is shown. Not in
     # demo mode: the page reads the demo db, and its ids mean nothing in the real one.
     owners = (real.execute("SELECT id, display_name FROM users WHERE is_active = 1 "
@@ -1215,7 +1307,7 @@ def metric_page(metric_id: int, request: Request, year: int = 0, quarter: int = 
                   can_edit=user["role"] in ("editor", "admin"),
                   can_enter=(user["role"] != "viewer" and not mvm.archived
                              and mvm.dri_user_id == _data_actor_id(con, user)),
-                  demo_on=demo_on)
+                  oto=oto, demo_on=demo_on)
 
 
 # ---------------------------------------------------------------- CSV export
@@ -1257,10 +1349,26 @@ def _link_session_owns(request: Request, con: sqlite3.Connection, user,
         raise full_login_required(request)
 
 
+def _oto_or_404(real: sqlite3.Connection) -> None:
+    """The 1-3-1 is a setting, off by default (features.oto_enabled). Off, its
+    pages do not exist: a link from an old DM lands on a 404, not a form."""
+    if not features.oto_enabled(real):
+        raise HTTPException(404)
+
+
+def _oto_back(nxt: str) -> str:
+    """Where a filed 1-3-1 returns to: the page it was opened from when that
+    is a local path, else the board."""
+    return nxt if nxt and _is_local_path(nxt) else "/"
+
+
 @app.get("/131/{metric_id}/{week}", response_class=HTMLResponse)
 def one_three_one_page(metric_id: int, week: str, request: Request,
+                       next: str = "",
                        user=Depends(require_editor),
-                       con: sqlite3.Connection = Depends(data_db_dep)):
+                       con: sqlite3.Connection = Depends(data_db_dep),
+                       real: sqlite3.Connection = Depends(db_dep)):
+    _oto_or_404(real)
     m = _metric_or_404(con, metric_id)
     _link_session_owns(request, con, user, m)
     w = wk.parse_week(week)
@@ -1282,9 +1390,14 @@ def one_three_one_page(metric_id: int, week: str, request: Request,
     # The evidence, above the form. Whoever files this has to reconstruct the
     # metric's last two months from memory otherwise, in another tab.
     mvm = gridm.build_metric(con, metric_id, datetime.now(timezone.utc))
+    # "Red last week" only when that week really was red: a 1-3-1 opened for
+    # a week that is not (an old link, a revision) must not say so.
+    pt = {p.week: p for p in mvm.points}.get(w)
     return render(request, "onethreeone.html", user=user, active="grid",
                   metric=m, dri_name=dri["display_name"] if dri else None,
                   week=week, week_date=w, existing=existing, m=mvm,
+                  week_red=bool(pt and pt.state == "red"),
+                  back=_oto_back(next),
                   superseded=[dict(r, options=json.loads(r["options_json"]))
                               for r in (dict(x) for x in superseded)],
                   revise=bool(request.query_params.get("revise")),
@@ -1295,10 +1408,13 @@ def one_three_one_page(metric_id: int, week: str, request: Request,
 def one_three_one_save(metric_id: int, week: str, request: Request,
                        problem: str = Form(...), option1: str = Form(...),
                        option2: str = Form(...), option3: str = Form(...),
-                       recommendation: str = Form(...),
+                       recommendation: str = Form(...), next: str = Form(""),
                        user=Depends(require_editor),
-                       con: sqlite3.Connection = Depends(data_db_dep)):
-    _link_session_owns(request, con, user, _metric_or_404(con, metric_id))
+                       con: sqlite3.Connection = Depends(data_db_dep),
+                       real: sqlite3.Connection = Depends(db_dep)):
+    _oto_or_404(real)
+    m = _metric_or_404(con, metric_id)
+    _link_session_owns(request, con, user, m)
     wk.parse_week(week)
     # Supersede rather than overwrite, and never silently drop the write: the
     # old INSERT OR IGNORE discarded a second filing without a word, which is
@@ -1313,7 +1429,9 @@ def one_three_one_save(metric_id: int, week: str, request: Request,
            VALUES (?,?,?,?,?,?)""",
         (metric_id, week, problem, json.dumps([option1, option2, option3]),
          recommendation, _data_actor_id(con, _real_actor(request, user))))
-    return RedirectResponse(f"/m/{metric_id}", status_code=303)
+    return set_flash(
+        RedirectResponse(_oto_back(next), status_code=303),
+        f"Saved your 1-3-1 for {m['name']}. Bring it to the team meeting.")
 
 
 # ---------------------------------------------------------------- TV display
@@ -1361,9 +1479,11 @@ def tv_shortcut(request: Request, view: str = "",
     return RedirectResponse(f"/display?token={token}{pin}", status_code=302)
 
 
-def _tv_context(con: sqlite3.Connection):
+def _tv_context(con: sqlite3.Connection, real: sqlite3.Connection):
+    """`con` is the data db (the demo copy in screenshot mode); every switch
+    is read from `real`, where settings live."""
     now = datetime.now(timezone.utc)
-    return (gridm.build_tv(con, now),
+    return (gridm.build_tv(con, now, oto=features.oto_enabled(real)),
             now.astimezone(wk.BUSINESS_TZ).strftime("%-I:%M %p"))
 
 
@@ -1384,11 +1504,12 @@ def _screensaver_active(con: sqlite3.Connection, now: datetime) -> bool:
 # of the one board, never a second query path.
 TV_VIEWS = ("board", "act", "key", "ceo", "clients")
 TV_VIEW_LABELS = {"board": "Full board",
-                  "act": "Act on this",
-                  "key": "Key metrics",
+                  "act": "Needs you",
+                  "key": "Key numbers",
                   "ceo": "CEO metrics",
                   "clients": "Clients"}
 TV_ROTATE_DEFAULT = 45
+CEO_TV_MIN_NUMBERS = 4
 # The poll is the only thing that advances a rotation, so a period shorter than
 # it would just be the poll interval with extra steps.
 TV_ROTATE_MIN = 10
@@ -1408,12 +1529,13 @@ def _view_has_content(view: str, tv) -> bool:
     when the company is doing well - the best case must not look like a
     fault."""
     if view == "act":
-        return bool(tv.actions)
+        return bool(tv.needs)
     if view == "key":
         return any(r.is_key for col in tv.columns for sec in col for r in sec.rows)
     if view == "ceo":
-        # Seven empty slots is a setup screen, not a board.
-        return bool(tv.ceo and tv.ceo.mapped)
+        # Mostly-empty tiles are a setup screen, not a board: the view earns
+        # its turn once four of the seven show a number.
+        return bool(tv.ceo and tv.ceo.numbers >= CEO_TV_MIN_NUMBERS)
     if view == "clients":
         return bool(tv.roster)
     return True
@@ -1473,12 +1595,13 @@ def display_page(request: Request, token: str = "", view: str = "",
     if _screensaver_active(real, now):
         return render(request, "display.html", tv=None, token=token,
                       pinned="", sleep=_sleep_context(now))
-    tv, rendered_at = _tv_context(con)
+    tv, rendered_at = _tv_context(con, real)
     # `pinned` rides into the poll URL so a human who chose a view keeps it;
     # the TV passes nothing and therefore rotates.
     return render(request, "display.html", tv=tv, token=token,
                   view=_tv_view(real, tv, now, view), pinned=view,
-                  rendered_at=rendered_at)
+                  rendered_at=rendered_at,
+                  screenshot_on=features.screenshot_mode_on(real, now))
 
 
 @app.get("/display/body", response_class=HTMLResponse)
@@ -1491,10 +1614,11 @@ def display_body(request: Request, token: str = "", view: str = "",
         html = templates.env.get_template("_display_sleep.html").render(
             sleep=_sleep_context(now))
     else:
-        tv, rendered_at = _tv_context(con)
+        tv, rendered_at = _tv_context(con, real)
         html = templates.env.get_template("_display_body.html").render(
             tv=tv, rendered_at=rendered_at,
-            view=_tv_view(real, tv, now, view))
+            view=_tv_view(real, tv, now, view),
+            screenshot_on=features.screenshot_mode_on(real, now))
     return HTMLResponse(f'<div class="board" id="tvroot">{html}</div>')
 
 

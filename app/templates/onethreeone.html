@@ -1,105 +1,129 @@
 {% extends "base.html" %}
 {% block title %}1-3-1{% endblock %}
 {% block content %}
+{#- Only reachable while the 1-3-1 is switched on (features.oto_enabled; the
+    route 404s otherwise). One line of evidence, then the boxes, each with an
+    example of the kind of sentence it wants. The typing is kept in
+    localStorage until the save goes through, so a dropped connection or a
+    stray back-swipe on a phone loses nothing. -#}
 <div class="page-head">
   <div class="eyebrow"><a href="/m/{{ metric['id'] }}">{{ metric['name'] }}</a>
-    &middot; red week &middot; {{ week | qlabel }} ({{ week_date.strftime('%b %-d') }})
-    {%- if dri_name %} &middot; {{ dri_name }}{% endif %}</div>
+    &middot; Week of {{ week_date.strftime('%b %-d') }}
+    {%- if dri_name %} &middot; Owner: {{ dri_name.split()[0] }}{% endif %}</div>
   <h1>1-3-1: {{ metric['name'] }}</h1>
-  <p class="page-sub">One problem, three options, one recommendation. Bring it to the
-    weekly sync.</p>
+  <p class="page-sub">{% if week_red %}{{ 'Red last week.' if week_date == m.last_closed else 'Red that week.' }} {% endif %}Write 1 problem, 3 ideas, and your pick.</p>
 </div>
 
-{# The evidence, above the form. Whoever writes this had to reconstruct the
-   metric's last two months from memory, in another tab. #}
+{# The evidence: one line, then the weeks folded. Whoever writes this would
+   otherwise rebuild the last two months from memory, in another tab. #}
+{% set pt = m.points|selectattr('week', 'equalto', week_date)|first %}
 <div class="panel oto-panel oto-evidence">
-  <h2>What happened</h2>
-  <div class="oto-facts">
-    <div>
-      <span class="k">Week of {{ m.last_closed.strftime('%b %-d') }}</span>
-      <span class="v {{ m.latest.state if m.latest else '' }}">{{ m.latest.display if m.latest and m.latest.display else '&mdash;'|safe }}</span>
-      <span class="s">{% if m.latest and m.latest.target_display != '-' %}target {{ m.latest.target_display }}{% else %}no target{% endif %}</span>
-    </div>
-    <div>
-      <span class="k">Red streak</span>
-      <span class="v red">{{ m.red_streak }}</span>
-      <span class="s">consecutive week{{ '' if m.red_streak == 1 else 's' }}</span>
-    </div>
-    <div>
-      <span class="k">Weeks on target</span>
-      <span class="v">{{ m.hit_weeks }}<small>/ {{ m.scored_weeks }}</small></span>
-      <span class="s">this quarter</span>
-    </div>
-  </div>
-  <table class="oto-weeks">
-    <tr>
+  <p class="oto-line">
+    {%- if pt and pt.display %}Week of {{ week_date.strftime('%b %-d') }}: <b class="{{ pt.state }}">{{ pt.display }}</b>
+      {%- if pt.target_display not in ('-', 'G') %} (goal {{ pt.target_display }}){% endif %}
+    {%- else %}Week of {{ week_date.strftime('%b %-d') }}: no number{% endif %}
+    {%- if m.red_streak >= 2 %} &middot; Red {{ m.red_streak }} weeks in a row{% endif %}
+    &middot; {{ m.hit_weeks }} of {{ m.scored_weeks }} weeks on goal this quarter</p>
+  <details class="oto-more" id="oto-weeks" open>
+    <summary>See the weeks</summary>
+    <ul class="oto-weeks">
       {% for p in m.points[-8:] %}
-      <th class="{{ 'now' if p.week == m.last_closed }}">{{ p.date_label }}</th>
+      <li class="{{ 'now' if p.week == week_date }}">
+        <span class="d">{{ p.date_label }}</span>
+        <span class="vchip {{ p.state }}">{{ p.display or '&mdash;'|safe }}</span>
+        <span class="tgt">{% if p.target_display not in ('-', 'G') %}goal {{ p.target_display }}{% endif %}</span>
+      </li>
       {% endfor %}
-    </tr>
-    <tr>
-      {% for p in m.points[-8:] %}
-      <td><span class="vchip {{ p.state }}">{{ p.display or '&mdash;'|safe }}</span></td>
-      {% endfor %}
-    </tr>
-    <tr>
-      {% for p in m.points[-8:] %}
-      <td class="tgt">{{ p.target_display }}</td>
-      {% endfor %}
-    </tr>
-  </table>
-  <p class="note">Value above, target below. <a href="/m/{{ metric['id'] }}">Full history &rarr;</a></p>
+    </ul>
+    <p class="note"><a href="/m/{{ metric['id'] }}">Full history &rarr;</a></p>
+  </details>
 </div>
 
 {% if existing and not revise %}
 <div class="panel oto-panel">
   <div class="oto-head">
-    <h2>Filed by {{ existing['author'] }} on {{ existing['created_at'][:10] }}</h2>
-    <a class="btn secondary sm" href="/131/{{ metric['id'] }}/{{ week }}?revise=1">Revise</a>
+    <h2>Written by {{ existing['author'] }} on {{ existing['created_at']|day_label }}</h2>
+    <a class="btn secondary sm" href="/131/{{ metric['id'] }}/{{ week }}?revise=1{% if back != '/' %}&amp;next={{ back|urlencode }}{% endif %}">Change it</a>
   </div>
-  <h3>The one problem</h3><p>{{ existing['problem'] }}</p>
-  <h3>Three options</h3>
+  <h3>The problem</h3><p>{{ existing['problem'] }}</p>
+  <h3>Three ideas</h3>
   <ol>{% for o in existing_options %}<li>{{ o }}</li>{% endfor %}</ol>
-  <h3>One recommendation</h3><p>{{ existing['recommendation'] }}</p>
-  <a class="btn secondary" href="/">Back to the board</a>
+  <h3>Your pick</h3><p>{{ existing['recommendation'] }}</p>
+  <a class="btn secondary" href="{{ back }}">Back</a>
 </div>
 {% else %}
 <div class="panel oto-panel">
   {% if existing %}
-  <div class="flash warn">Revising the 1-3-1 filed by {{ existing['author'] }} on
-    {{ existing['created_at'][:10] }}. The current version is kept and marked
-    superseded &mdash; nothing is overwritten.</div>
+  <div class="flash warn">Changing the 1-3-1 {{ existing['author'] }} wrote on
+    {{ existing['created_at']|day_label }}. The old one is kept.</div>
   {% endif %}
-  <form method="post">
-    <label>The one problem</label>
-    <textarea name="problem" required>{{ existing['problem'] if existing else '' }}</textarea>
+  <form method="post" id="oto-form" data-draft="oto-draft:{{ metric['id'] }}:{{ week }}">
+    <input type="hidden" name="next" value="{{ back }}">
+    <label for="oto-problem">The problem</label>
+    <textarea id="oto-problem" name="problem" required placeholder="What went wrong? One sentence.">{{ existing['problem'] if existing else '' }}</textarea>
     {% for i in [1, 2, 3] %}
-    <label>Option {{ i }}</label>
-    <input type="text" name="option{{ i }}" required
+    <label for="oto-opt{{ i }}">Idea {{ i }}</label>
+    <input id="oto-opt{{ i }}" type="text" name="option{{ i }}" required placeholder="One thing we could try"
            value="{{ existing_options[i - 1] if existing and existing_options|length >= i else '' }}">
     {% endfor %}
-    <label>Your one recommendation</label>
-    <textarea name="recommendation" required>{{ existing['recommendation'] if existing else '' }}</textarea>
+    <label for="oto-pick">Your pick</label>
+    <textarea id="oto-pick" name="recommendation" required placeholder="Which one do you pick, and why?">{{ existing['recommendation'] if existing else '' }}</textarea>
+    <p class="note oto-draftnote" id="oto-draftnote" hidden>We kept what you typed last time.</p>
     <div class="oto-actions">
-      <button class="btn" type="submit">{{ 'Save revision' if existing else 'File 1-3-1' }}</button>
-      <a class="btn secondary" href="{{ '/131/%s/%s'|format(metric['id'], week) if existing else '/' }}">Cancel</a>
+      <button class="btn" type="submit">{{ 'Save the change' if existing else 'Save my 1-3-1' }}</button>
+      <a class="btn secondary" href="{{ '/131/%s/%s'|format(metric['id'], week) if existing else back }}">Cancel</a>
     </div>
   </form>
 </div>
+<script>
+(function () {
+  /* Draft: restored on load, saved as you type, cleared when you save. The
+     key comes from a data- attribute, never from template output in JS. */
+  var form = document.getElementById("oto-form");
+  if (!form || !window.localStorage) return;
+  var key = form.getAttribute("data-draft");
+  var fields = form.querySelectorAll("textarea, input[type=text]");
+  try {
+    var saved = JSON.parse(localStorage.getItem(key) || "null");
+    if (saved) {
+      var used = false;
+      fields.forEach(function (f) {
+        if (saved[f.name] && saved[f.name] !== f.value) { f.value = saved[f.name]; used = true; }
+      });
+      if (used) document.getElementById("oto-draftnote").hidden = false;
+    }
+  } catch (e) { /* a broken draft is just no draft */ }
+  form.addEventListener("input", function () {
+    var d = {};
+    fields.forEach(function (f) { d[f.name] = f.value; });
+    try { localStorage.setItem(key, JSON.stringify(d)); } catch (e) {}
+  });
+  form.addEventListener("submit", function () {
+    try { localStorage.removeItem(key); } catch (e) {}
+  });
+})();
+</script>
 {% endif %}
+<script>
+/* On a phone the weeks start folded: the one line above says enough. */
+(function () {
+  var d = document.getElementById("oto-weeks");
+  if (d && window.matchMedia && window.matchMedia("(max-width: 760px)").matches) d.open = false;
+})();
+</script>
 
 {% if superseded %}
 <div class="panel oto-panel">
   <h2>Earlier versions</h2>
-  <p class="note">Kept, the way a corrected number is kept in the audit trail.</p>
+  <p class="note">Kept, the way a changed number is kept.</p>
   {% for o in superseded %}
   <details class="oto-old">
-    <summary>{{ o['author'] }} &middot; {{ o['created_at'][:10] }} &middot;
-      superseded {{ o['superseded_at'][:10] }}</summary>
+    <summary>{{ o['author'] }} &middot; {{ o['created_at']|day_label }} &middot;
+      replaced {{ o['superseded_at']|day_label }}</summary>
     <h3>Problem</h3><p>{{ o['problem'] }}</p>
-    <h3>Options</h3>
+    <h3>Ideas</h3>
     <ol>{% for opt in o['options'] %}<li>{{ opt }}</li>{% endfor %}</ol>
-    <h3>Recommendation</h3><p>{{ o['recommendation'] }}</p>
+    <h3>Pick</h3><p>{{ o['recommendation'] }}</p>
   </details>
   {% endfor %}
 </div>
