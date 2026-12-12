@@ -322,14 +322,23 @@ def _shot_on(con: sqlite3.Connection) -> bool:
 
 
 def _screenshot_mode_now() -> bool:
-    """For the banner. Its own short read-only connection: render() has no
-    connection to hand, and a SELECT under WAL never waits on the request's
-    write lock."""
+    """For the banner. render() has no connection to hand, so this opens its
+    own: READ-ONLY, on this thread, closed before returning. It is not a
+    request connection (db_dep's one-per-request rule is about those), so it
+    deliberately does not go through dbm.connect, and a SELECT under WAL never
+    waits on the request's write lock."""
     try:
-        with dbm.get_db() as con:
-            return _shot_on(con)
+        uri = Path(dbm.DB_PATH).resolve().as_uri() + "?mode=ro"
+        con = sqlite3.connect(uri, uri=True, timeout=5)
     except sqlite3.Error:
         return False
+    try:
+        con.row_factory = sqlite3.Row
+        return _shot_on(con)
+    except sqlite3.Error:
+        return False
+    finally:
+        con.close()
 
 
 def data_db_dep(con: sqlite3.Connection = Depends(db_dep)):
@@ -1950,6 +1959,9 @@ def _users_page(request: Request, con: sqlite3.Connection, user, sort: str = "",
         owned_by.setdefault(m["dri_user_id"], []).append(m)
     return render(request, "admin_users.html", user=user, active="users",
                   users=users, sort=sort, open_uid=open_uid,
+                  role_labels=ROLE_LABELS,
+                  ceo_by_person=features.ceo_visibility(con) == "admins",
+                  can_match=bool(dbm.get_setting(con, "slack_bot_token")),
                   orphans=admin_ops.orphaned_metrics(con),
                   owned_by=owned_by,
                   active_users=[u for u in users if u["is_active"]],
@@ -1960,11 +1972,25 @@ def _users_page(request: Request, con: sqlite3.Connection, user, sort: str = "",
                   **ctx)
 
 
+# Roles in what they let a person DO. The stored values stay admin/editor/viewer.
+ROLE_LABELS = {"admin": "Can change setup", "editor": "Can enter numbers",
+               "viewer": "Can only look"}
+# The line a drawer shows after a save inside it, so you can see it landed.
+PEOPLE_DONE = {"role": "Role saved.", "notify": "Saved. Reminders go there now.",
+               "ceo": "Saved.", "active": "Saved."}
+
+
+def _person_back(uid: int, done: str) -> RedirectResponse:
+    return RedirectResponse(f"/admin/users?open={uid}&done={done}#usr-{uid}",
+                            status_code=303)
+
+
 @app.get("/admin/users", response_class=HTMLResponse)
 def admin_users(request: Request, sort: str = "", open: int = 0,
-                handed: int = -1, to: int = 0, user=Depends(require_admin),
+                handed: int = -1, to: int = 0, done: str = "",
+                user=Depends(require_admin),
                 con: sqlite3.Connection = Depends(db_dep)):
-    ctx = {}
+    ctx = {"drawer_msg": PEOPLE_DONE.get(done)}
     if handed >= 0:
         names = dict(con.execute("SELECT id, display_name FROM users "
                                  "WHERE id IN (?, ?)", (open, to)).fetchall())
@@ -1993,10 +2019,17 @@ def hand_over_metrics(uid: int, to_user_id: int = Form(...), user=Depends(requir
 
 @app.post("/admin/users", response_class=HTMLResponse)
 def add_user(request: Request, display_name: str = Form(...), email: str = Form(...),
-             role: str = Form("editor"),
+             role: str = Form("editor"), slack_member_id: str = Form(""),
              user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
+    if role not in ROLE_LABELS:
+        raise HTTPException(422, "Unknown role")
+    slack_id = slack_member_id.strip() or None
+    if slack_id and not readiness.SLACK_ID_RE.match(slack_id):
+        return _users_page(request, con, user, flash_kind="err",
+                           flash=f"{slack_id} does not look like a Slack member ID "
+                                 "(it starts with U, like U0123ABC). Nobody was added.")
     try:
-        _, pw = admin_ops.create_user(con, display_name, email, role)
+        _, pw = admin_ops.create_user(con, display_name, email, role, slack_id)
     except admin_ops.Conflict:
         return _users_page(request, con, user,
                            flash=f"{email} already exists.", flash_kind="err")
@@ -2009,8 +2042,10 @@ def set_role(uid: int, role: str = Form(...), user=Depends(require_admin),
              con: sqlite3.Connection = Depends(db_dep)):
     if uid == user["id"]:
         raise HTTPException(400, "Cannot change your own role")
+    if role not in ROLE_LABELS:
+        raise HTTPException(422, "Unknown role")
     con.execute("UPDATE users SET role = ? WHERE id = ?", (role, uid))
-    return RedirectResponse("/admin/users", status_code=303)
+    return _person_back(uid, "role")
 
 
 @app.post("/admin/users/{uid}/notify")
@@ -2028,7 +2063,19 @@ def set_notify(uid: int, notify_channel: str = Form("slack"), address: str = For
     else:
         con.execute("UPDATE users SET notify_channel = ?, notify_address = ? "
                     "WHERE id = ?", (notify_channel, addr, uid))
-    return RedirectResponse("/admin/users", status_code=303)
+    return _person_back(uid, "notify")
+
+
+@app.post("/admin/users/{uid}/ceo")
+def set_can_see_ceo(uid: int, can_see_ceo: str = Form(""), user=Depends(require_admin),
+                    con: sqlite3.Connection = Depends(db_dep)):
+    """users.can_see_ceo: the CEO metrics page for one person while visibility
+    is "admins only" (features.can_see_ceo). An admin always sees it."""
+    if con.execute("SELECT 1 FROM users WHERE id = ?", (uid,)).fetchone() is None:
+        raise HTTPException(404)
+    con.execute("UPDATE users SET can_see_ceo = ? WHERE id = ?",
+                (1 if can_see_ceo else 0, uid))
+    return _person_back(uid, "ceo")
 
 
 @app.post("/admin/users/{uid}/toggle")
@@ -2040,7 +2087,7 @@ def toggle_user(uid: int, user=Depends(require_admin),
     if target is None:
         raise HTTPException(404)
     admin_ops.set_user_active(con, uid, not target["is_active"])
-    return RedirectResponse("/admin/users", status_code=303)
+    return _person_back(uid, "active")
 
 
 @app.post("/admin/users/{uid}/impersonate")
@@ -2257,7 +2304,7 @@ def admin_tokens(request: Request, cleared: int = 0,
 
 
 @app.post("/admin/tokens", response_class=HTMLResponse)
-def create_token(request: Request, name: str = Form(...), scope: str = Form("read_write"),
+def create_token(request: Request, name: str = Form(...), scope: str = Form("read"),
                  user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
     raw = new_api_token(con, name.strip(), scope, user["id"])
     return _tokens_page(request, user, con, new_token=raw, new_name=name.strip(),
@@ -2370,11 +2417,18 @@ def _audit_items(con: sqlite3.Connection, metric_id: Optional[int] = None,
                                 a["new_numeric"], a["new_status"]),
             "by": a["actor_name"] or a["token_name"] or "-",
             "source": a["source"],
+            "source_label": AUDIT_SOURCES.get(a["source"], a["source"]),
             "late": changed >= wk.stale_at(week),
         })
     if late_only:
         items = [i for i in items if i["late"]]
     return items[:limit]
+
+
+# One word per source, the same in the filter and in the chips.
+AUDIT_SOURCES = {"manual": "by hand", "api": "automation", "slack": "Slack reply",
+                 "telegram": "Telegram reply", "sms": "text reply",
+                 "whatsapp": "WhatsApp reply"}
 
 
 @app.get("/admin/activity", response_class=HTMLResponse)
@@ -2389,10 +2443,10 @@ def admin_activity(request: Request, who: str = "", metric: str = "",
     items = _audit_items(con, int(metric) if metric.isdigit() else None,
                          limit=LIMIT,
                          who=int(who) if who.isdigit() else None,
-                         source=source if source in ("manual", "api", "slack") else "",
+                         source=source if source in AUDIT_SOURCES else "",
                          late_only=bool(late))
     return render(request, "admin_activity.html", user=user, active="activity",
-                  items=items, limit=LIMIT,
+                  items=items, limit=LIMIT, sources=AUDIT_SOURCES,
                   filtered=bool(who or metric or source or late),
                   who=who, metric=metric, source=source, late=bool(late),
                   people=con.execute(

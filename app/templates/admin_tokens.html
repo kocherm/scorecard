@@ -1,14 +1,18 @@
 {% extends "base.html" %}
-{% block title %}API tokens{% endblock %}
+{% block title %}API keys{% endblock %}
 {% block content %}
 <div class="page-head">
   <div class="eyebrow">Admin</div>
-  <h1>API tokens</h1>
-  <p class="page-sub">Bearer tokens for n8n, AI agents and other integrations. Give each one its own token with the lowest scope it needs: <b>read</b> to look, <b>write</b> to report numbers, <b>admin</b> only to archive metrics. <a href="/api/docs" target="_blank" rel="noopener">API reference &rarr;</a></p>
+  <h1>API keys</h1>
+  <p class="page-sub">Keys for n8n, Claude and other tools. Give each tool its own key, with the least it needs: <b>read</b> to look, <b>write</b> to report numbers, <b>admin</b> only to archive metrics. <a href="/api/docs" target="_blank" rel="noopener">API reference &rarr;</a></p>
 </div>
 {% if new_token %}
-<div class="flash ok">Token <strong>{{ new_name }}</strong> {{ new_label }}: <span class="mono">{{ new_token }}</span> - copy it now; it is not shown again.{% if new_label == 'rotated' %} Paste it into the integration; the old secret keeps working until it expires, and this page flags it if anything is still calling with it.{% endif %}
-  {% if mcp_url %}<div class="mcp-url">Claude connector URL for this token:<br><span class="mono">{{ mcp_url }}</span></div>{% endif %}
+<div class="flash ok tok-new">Key <strong>{{ new_name }}</strong> {{ new_label }}:
+  <span class="tok-once"><span class="mono" id="tok-raw">{{ new_token }}</span>
+  <button type="button" class="btn secondary sm" data-copy="tok-raw">Copy</button></span>
+  Copy it now. It is not shown again.{% if new_label == 'rotated' %} Paste it into the integration; the old secret keeps working until it expires, and this page flags it if anything is still calling with it.{% endif %}
+  {% if mcp_url %}<div class="mcp-url">Claude connector URL for this key:<br><span class="mono" id="tok-mcp">{{ mcp_url }}</span>
+    <button type="button" class="btn secondary sm" data-copy="tok-mcp">Copy</button></div>{% endif %}
 </div>
 {% endif %}
 {% if error %}
@@ -25,6 +29,13 @@
     </form>
   </div>
   {% endif %}
+  {% if not lineages %}
+  <div class="tok-empty">
+    <p><b>No API keys yet.</b></p>
+    <p class="note">Make one below when you connect n8n, Claude or another tool. Start with read only.</p>
+  </div>
+  {% else %}
+  <div class="act-wrap">
   <table class="list">
     <tr><th>Name</th><th>Scope</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr>
     {% for g in lineages %}
@@ -82,6 +93,8 @@
     {% endif %}
     {% endfor %}
   </table>
+  </div>
+  {% endif %}
   {# Setup instructions are read once and then are permanent noise on a page
      whose job is listing tokens. #}
   <details class="tok-help">
@@ -111,16 +124,27 @@
   </details>
 
   <h3>New token</h3>
-  <form method="post" action="/admin/tokens" style="display:flex; gap:10px; align-items:end">
-    <div><label>Name</label><input type="text" name="name" placeholder="hermes" required></div>
-    <div><label>Scope</label>
-      <select name="scope">
+  <form method="post" action="/admin/tokens" class="tok-form">
+    <div><label for="tok-name">Name</label><input type="text" id="tok-name" name="name" placeholder="n8n" required></div>
+    <div><label for="tok-scope">Can</label>
+      {# Read only first and selected: the help above says to start there, and
+         the Claude connector refuses anything else. #}
+      <select name="scope" id="tok-scope">
+        <option value="read" selected>read only</option>
         <option value="read_write">read + write</option>
-        <option value="read">read only</option>
         <option value="write">write only</option>
         <option value="admin">admin (read + write + archive)</option>
       </select></div>
-    <button class="btn" type="submit">Create</button>
+    <button class="btn" type="submit">Make key</button>
   </form>
 </div>
+<script>
+document.addEventListener("click", function (e) {
+  var b = e.target.closest("[data-copy]");
+  if (!b) return;
+  var text = document.getElementById(b.dataset.copy).textContent.trim();
+  if (navigator.clipboard) navigator.clipboard.writeText(text);
+  b.textContent = "Copied";
+});
+</script>
 {% endblock %}

@@ -1707,6 +1707,12 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 .shot-banner form { margin: 0; }
 .shot-banner .btn { min-height: 40px; padding: 0 18px; background: var(--navy-deep); font-weight: 600; font-size: 14px; }
 
+.tok-once { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tok-once .mono { word-break: break-all; }
+.tok-empty { padding: 8px 0 4px; }
+.tok-empty p { margin: 0 0 4px; }
+.tok-form { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.tok-form input, .tok-form select { margin: 0; }
 .tok-help { border-top: 1px solid var(--cloud); margin-top: 18px; padding-top: 12px; }
 .tok-help summary {
   cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-light);
@@ -1791,6 +1797,15 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
   display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin-top: 12px;
 }
 .usr-addform .note { flex-basis: 100%; margin: 0; }
+.usr-addform input, .usr-addform select { margin: 0; }
+.usr-temp { display: flex; flex-direction: column; gap: 10px; }
+.usr-next { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.usr-next form { margin: 0; }
+.usr-saved { margin: 12px 8px 0; font-size: 12.5px; font-weight: 600; color: var(--green-deep); }
+.usr-check { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px;
+  font-weight: 400; color: var(--ink); }
+.usr-check input { width: auto; margin: 0; }
+.usr-wrap { overflow-x: auto; }
 
 /* ---------- sections & metrics ---------- */
 .met-bar { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 16px; flex-wrap: wrap; }
@@ -1919,6 +1934,7 @@ details[open] > summary .set-chev { transform: rotate(90deg); }
 .chip.src-manual { background: var(--green-subtle); color: var(--green-deep); }
 .chip.src-slack  { background: var(--pearl); color: var(--ink-light); }
 .chip.src-api    { background: var(--amber-subtle); color: var(--amber-deep); font-weight: 600; }
+.chip.src-telegram, .chip.src-sms, .chip.src-whatsapp { background: var(--pearl); color: var(--ink-light); }
 
 /* ---------- 1-3-1: the evidence, then the form ---------- */
 .oto-panel { max-width: 720px; }
@@ -2256,6 +2272,11 @@ dialog.ceo-dlg { width: 520px; }
   .met td, .met th { padding: 7px 4px; }
   /* Archive lives on the Edit page too; on a phone the row keeps just Edit. */
   .met-actions form { display: none; }
+  /* People: name, what they can do, and Manage. The rest is in the drawer. */
+  .usr .usr-sm-hide { display: none; }
+  .usr td, .usr th { padding: 9px 4px; }
+  .usr-grid { padding: 12px 0 14px; }
+  .usr-notify input, .usr-notify select { width: 100%; }
   /* Settings: the index becomes a row of chips above the groups. */
   .set-layout { display: block; }
   .set-idx { position: static; max-width: none; flex-direction: row; flex-wrap: wrap;
