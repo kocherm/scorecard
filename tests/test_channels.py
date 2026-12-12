@@ -74,19 +74,20 @@ def test_sweep_routes_each_user_through_their_channel(env):
     tg = by_host(calls, "api.telegram.org")[0]
     assert tg[1]["json"]["chat_id"] == "424242"
     tg_text = tg[1]["json"]["text"]
-    assert "Or, you can reply here like" in tg_text        # two-way
+    assert "Or reply here, like: 8" in tg_text             # two-way
     # Telegram is sent without a parse_mode, so it gets the bare URL rather
     # than <url|label> syntax it would render literally.
     assert "https://score.example.com/checkin?t=" in tg_text
-    assert "|Update your numbers here>" not in tg_text
+    assert "|Add my numbers>" not in tg_text
+    assert "Add my numbers: https://" in tg_text           # labelled, not bare
 
     teams = by_host(calls, "teams.example.com")[0]
     text = teams[1]["json"]["text"]
-    assert text.startswith("Tom Teams - ")                 # channel post names owner
+    assert text.startswith("Tom Teams, please add")                 # channel post names owner
     assert "Or, you can reply here like" not in text       # link-only
     # A Teams webhook posts to a shared channel: the plain /checkin link (sign
     # in), never a magic link anyone in the channel could click in with.
-    assert "[Update your numbers here](https://score.example.com/checkin)" in text
+    assert "[Add my numbers](https://score.example.com/checkin)" in text
     assert "?t=" not in text
 
     tw = by_host(calls, "api.twilio.com")[0]
@@ -94,10 +95,10 @@ def test_sweep_routes_each_user_through_their_channel(env):
     assert tw[1]["auth"] == ("AC123", "twi-secret")
     assert tw[1]["data"]["From"] == "whatsapp:+15559990000"
     assert tw[1]["data"]["To"] == "whatsapp:+1 (555) 123-4567"
-    assert "Or, you can reply here like" in tw[1]["data"]["Body"]
+    assert "Or reply here, like: 8" in tw[1]["data"]["Body"]
 
     gc = by_host(calls, "chat.googleapis.com")[0]
-    assert gc[1]["json"]["text"].startswith("Gigi GChat - ")
+    assert gc[1]["json"]["text"].startswith("Gigi GChat, please add")
 
 
 def test_prompts_pinned_only_for_two_way_channels(env):

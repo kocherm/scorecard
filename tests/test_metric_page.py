@@ -91,7 +91,7 @@ def test_page_shows_the_quarter_the_owner_and_the_history(env):
     assert r.status_code == 200
     assert "Calls" in r.text and "Eddie" in r.text
     assert "week by week" in r.text
-    assert "Every write to this metric" in r.text
+    assert "Change history" in r.text
     # The page shows the due week's quarter, which early in a quarter holds
     # only some of the three entries - count what it should hold.
     q = wk.quarter_of(due())
@@ -170,3 +170,47 @@ def test_an_empty_quarter_renders_rather_than_dividing_by_zero(env):
     with neither must still draw."""
     r = login(env).get("/m/1?year=2020&quarter=1")
     assert r.status_code == 200 and "Q1 2020" in r.text
+
+
+# ------------------------------------------------- red, with the 1-3-1 off/on
+def streak_words():
+    with dbm.get_db() as con:
+        n = gridm.build_metric(con, 1, datetime.now(timezone.utc)).red_streak
+    return n, ("Red last week." if n == 1 else f"Red {n} weeks in a row.")
+
+
+def test_red_with_the_1_3_1_off_says_whose_and_offers_nothing_to_file(env):
+    n, words = streak_words()
+    assert n >= 1
+    html = login(env).get("/m/1").text
+    assert f"{words} Owner: Eddie." in html
+    assert "1-3-1" not in html and "/131/" not in html
+    # Plain words: Goal, not target; no "closed weeks with a number" sub-label.
+    assert "closed weeks with a number and a target" not in html
+    assert "Weeks on goal" in html
+
+
+def test_red_with_the_1_3_1_on_links_the_form_and_comes_back(env):
+    with dbm.get_db() as con:
+        dbm.set_setting(con, "oto_enabled", "1")
+    _, words = streak_words()
+    html = login(env).get("/m/1").text
+    assert words in html
+    assert f"/131/1/{due().isoformat()}?next=/m/1" in html
+
+
+def test_the_red_banner_comes_before_the_facts(env):
+    html = login(env).get("/m/1").text
+    assert html.index('class="mx-esc"') < html.index('class="mx-facts"')
+
+
+def test_quarter_picker_and_history_start_folded(env):
+    html = login(env).get("/m/1").text
+    assert '<details class="mx-more">' in html
+    assert '<details class="panel mx-panel mx-history">' in html
+
+
+def test_add_or_change_comes_first_in_the_row(env):
+    html = login(env, "e@x.co").get("/m/1").text
+    row = html[html.index("<tbody>"):]
+    assert row.index('class="mx-edit"') < row.index('class="vchip')

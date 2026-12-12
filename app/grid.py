@@ -421,6 +421,15 @@ class TvVM:
     roster: list = field(default_factory=list)
     roster_cols: int = 1
     roster_rotates: bool = False  # set by main._tv_view: Clients is in rotation
+    # "Needs you": people first. `needs_people` is the strip on the board (one
+    # entry per owner with a red or missing number), `needs` the cards of the
+    # Needs-you view (reds one per metric, missing numbers grouped by owner)
+    # and `needs_more` how many numbers did not fit on those cards.
+    needs_people: list = field(default_factory=list)
+    needs_more_people: int = 0
+    needs: list = field(default_factory=list)
+    needs_more: int = 0
+    oto: bool = False             # the 1-3-1 is switched on (features.oto_enabled)
 
 
 def _initials(name: str) -> str:
@@ -450,8 +459,8 @@ MAX_SUBCOLS = 3       # a board column is ~46vw; a third of it still fits a name
 
 _SEVERITY = {"red": 0, "yellow": 1, "stale": 2, "pending": 3, "green": 5}
 
-_STATE_WORD = {"red": "red", "yellow": "yellow", "stale": "no data",
-               "pending": "pending", "green": "green"}
+_STATE_WORD = {"red": "red", "yellow": "close", "stale": "late",
+               "pending": "not in yet", "green": "green"}
 
 
 def _severity_key(r: BoardRow) -> tuple[int, int]:
@@ -616,6 +625,146 @@ def build_actions(con: sqlite3.Connection, vm: GridVM) -> list[ActionItem]:
     return actions
 
 
+# ------------------------------------------------- the board page's own layer
+def board_weeks(con: sqlite3.Connection, now: datetime) -> list[date]:
+    """The weeks the board shows, the same window build_grid draws. The quick
+    editor must offer every one of them: a cell click names its week, and a
+    week the dialog cannot offer would silently open a different one."""
+    from .db import get_setting
+    today = now.astimezone(wk.BUSINESS_TZ).date()
+    try:
+        months = clamp_display_months(int(get_setting(con, "display_months", "2")))
+    except (TypeError, ValueError):
+        months = 2
+    return wk.window_weeks(today, months=months) or [wk.monday_of(today)]
+
+
+def short_date(d: date) -> str:
+    """'Nov 30' - the one way staff screens name a week."""
+    return f"{d.strftime('%b')} {d.day}"
+
+
+@dataclass
+class Lede:
+    """The board's one sentence, as counts over last week's states."""
+    week: date
+    total: int
+    on_goal: int
+    red: int
+    not_in: int       # pending: before the Wednesday deadline
+    late: int         # stale: after it
+    need_131: int     # only read when the 1-3-1 is switched on
+
+
+def build_lede(vm: GridVM, oto_on: bool = False) -> Lede:
+    s = vm.summary
+    total = s.green + s.yellow + s.red + s.stale + s.pending + s.other
+    need = 0
+    if oto_on:
+        need = sum(1 for sec in vm.sections for r in sec.rows
+                   if r.red_streak >= 1 and r.last_state == "red" and not r.has_131)
+    return Lede(week=vm.last_closed, total=total, on_goal=s.green, red=s.red,
+                not_in=s.pending, late=s.stale, need_131=need)
+
+
+# The 1-3-1 ladder in plain words, for when the 1-3-1 is switched on.
+OTO_STEP = {
+    1: "Write a 1-3-1 before the team meeting.",
+    2: "Talk 1-on-1 for 15 minutes this week.",
+    3: "Time for a bigger talk about this number.",
+}
+
+
+@dataclass
+class NeedCard:
+    """One "Needs you" card: a number that went red, or one not in yet."""
+    kind: str            # 'red' | 'notin' | 'late'
+    metric_id: int
+    name: str
+    week: date           # last week - the week the card is about
+    value_display: str   # '-' when nothing came in
+    goal_display: str    # '' when there is no goal
+    why: str             # one short sentence
+    owner_name: str
+    owner_first: str
+    mine: bool
+    owner_out: bool      # the owner paused their reminders
+    action: str          # 'add' | 'see' | 'oto' | 'wait'
+    action_label: str
+    action_href: str = ""
+    oto_step: str = ""
+
+
+def _status_word(v) -> str:
+    return {"G": "Green", "Y": "Yellow", "R": "Red"}.get(v, v or "")
+
+
+def build_needs(vm: GridVM, actor_id: Optional[int], *, oto_on: bool = False,
+                can_edit: bool = False, out_ids: frozenset = frozenset()
+                ) -> list[NeedCard]:
+    """The board's "Needs you" cards, for ONE viewer.
+
+    Reads the GridVM already built, never a second query, so a card cannot
+    disagree with the row under it. Only last week counts: a red number, or a
+    number not in yet (Late once the Wednesday deadline passed). The viewer's
+    own cards come first - the person reading is the one who can act - then
+    red before missing, then by name. The order never reads the clock, so a
+    card does not move between two loads of the same board.
+
+    Each card carries the one thing to do about it: your missing number gets
+    "Add it", someone else's says who it is waiting on, and a red number links
+    to its page. With the 1-3-1 switched on, a red card says today's step."""
+    cards: list[NeedCard] = []
+    for section in vm.sections:
+        for row in section.rows:
+            closed = next((c for c in row.cells if c.week == vm.last_closed), None)
+            if closed is None:
+                continue
+            mine = actor_id is not None and row.dri_user_id == actor_id
+            first = row.dri_name.split()[0] if row.dri_name != "-" else ""
+            out = row.dri_user_id in out_ids if row.dri_user_id is not None else False
+            goal = row.target_display if row.target_display != "-" else ""
+            if row.metric_type == "status":
+                goal = _status_word(goal)
+            common = dict(metric_id=row.metric_id, name=row.name, week=vm.last_closed,
+                          goal_display=goal, owner_name=row.dri_name,
+                          owner_first=first, mine=mine, owner_out=out)
+            if row.last_state == "red":
+                n = row.red_streak
+                why = (f"Red {n} weeks in a row." if n >= 2 else "Went red last week.")
+                value = (_status_word(closed.raw) if row.metric_type == "status"
+                         else (closed.display or "Red"))
+                card = NeedCard(kind="red", value_display=value, why=why,
+                                action="see", action_label="See why",
+                                action_href=f"/m/{row.metric_id}", **common)
+                if oto_on and n >= 1:
+                    card.action = "oto"
+                    card.oto_step = OTO_STEP[min(n, 3)]
+                    if row.has_131:
+                        card.oto_step = "The 1-3-1 is written. Talk it through at the meeting."
+                        card.action_label = "See the 1-3-1"
+                    elif mine and can_edit:
+                        card.action_label = "Write the 1-3-1"
+                    else:
+                        card.action_label = "See the 1-3-1"
+                    card.action_href = f"/131/{row.metric_id}/{vm.last_closed.isoformat()}"
+                cards.append(card)
+            elif row.last_state in ("pending", "stale"):
+                kind = "notin" if row.last_state == "pending" else "late"
+                why = f"No number for the week of {short_date(vm.last_closed)}."
+                if mine and can_edit:
+                    action, label = "add", "Add it"
+                elif first:
+                    action = "wait"
+                    label = f"{first} is out" if out else f"Waiting on {first}"
+                else:
+                    action, label = "wait", "No owner yet"
+                cards.append(NeedCard(kind=kind, value_display="\u2013", why=why,
+                                      action=action, action_label=label, **common))
+    cards.sort(key=lambda c: (not c.mine, c.kind != "red", c.name.lower()))
+    return cards
+
+
 def _board_rows(con: sqlite3.Connection, vm: GridVM) -> list[BoardRow]:
     """The GridVM's rows as BoardRows: latest number, state, spark, target.
     Shared by build_tv and ceo_rows so a tile can never read differently from
@@ -691,7 +840,131 @@ def ceo_rows(con: sqlite3.Connection, now: datetime, rows: list[BoardRow]) -> li
     return rows + [r for r in _board_rows(con, hvm) if r.metric_id in missing]
 
 
-def build_tv(con: sqlite3.Connection, now: datetime) -> TvVM:
+# ---------------------------------------------------------- "Needs you"
+TV_NEEDS_CARDS = 6      # cards on the Needs-you view, the "+N more" card included
+TV_NEEDS_PEOPLE = 4     # names in the board's strip before "+N more"
+_TV_MISSING_WORD = {"pending": "not in yet", "stale": "late"}
+
+
+@dataclass
+class TvNeed:
+    kind: str            # 'red' | 'missing'
+    badge: str           # "Red last week" / "Red 2 weeks in a row" / "Not in yet"
+    title: str           # the metric (red) or the owner (missing)
+    owner: str           # first name, "" when unowned
+    value_display: str = ""
+    target_display: str = ""
+    step: str = ""       # what happens next; never mentions a 1-3-1 when it is off
+    names: list = field(default_factory=list)   # missing: the metrics, in order
+    count: int = 1       # numbers this card stands for
+    streak: int = 0      # red: weeks in a row
+
+
+def _tv_first(name: str) -> str:
+    return name.split()[0] if name and name != "-" else ""
+
+
+def _tv_plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _tv_red_step(streak: int, has_131: bool, oto: bool) -> str:
+    """The next step at each rung of the red ladder, in plain words. A red
+    first week asks for a 1-3-1 only when the 1-3-1 is switched on; off, the
+    card just says the number went red and whose it is."""
+    if streak >= 3:
+        return "Time for a bigger talk about this number."
+    if streak == 2:
+        return "Book a 15-minute talk this week."
+    if oto:
+        return ("1-3-1 written. Talk it over at the team meeting." if has_131
+                else "Write a 1-3-1 before the team meeting.")
+    return ""
+
+
+def _tv_needs(vm: GridVM, off_tv: set, oto: bool):
+    """People first: who owes the room something about last week.
+
+    Reads the GridVM the board was drawn from (never a second query): a red
+    streak is a card of its own, and a last-week number that is not in yet (or
+    late) is grouped under its owner, because "Riley: 4 numbers" is one thing
+    to do, not four. Order is fixed by the data, never the clock, so a card
+    cannot jump between two polls."""
+    reds, missing = [], {}
+    people: dict[str, dict] = {}
+    for section in vm.sections:
+        for row in section.rows:
+            if row.metric_id in off_tv:
+                continue
+            owner = _tv_first(row.dri_name)
+            if row.red_streak >= 1:
+                closed = next((c for c in row.cells if c.week == vm.last_closed), None)
+                n = row.red_streak
+                reds.append(TvNeed(
+                    kind="red",
+                    badge=("Red last week" if n == 1 else f"Red {n} weeks in a row"),
+                    title=row.name, owner=owner,
+                    # A status row's "R" says nothing the badge does not.
+                    value_display=("" if row.metric_type == "status" else
+                                   closed.display if closed and closed.display else ""),
+                    target_display=(row.target_display
+                                    if row.metric_type == "numeric" else "-"),
+                    step=_tv_red_step(n, row.has_131, oto), streak=n))
+                if owner:
+                    people.setdefault(owner, {"red": [], "pending": 0, "stale": 0})
+                    people[owner]["red"].append(row.name)
+            elif row.last_state in _TV_MISSING_WORD:
+                key = owner or ""
+                g = missing.setdefault(key, {"names": [], "pending": 0, "stale": 0})
+                g["names"].append(row.name)
+                g[row.last_state] += 1
+                if owner:
+                    people.setdefault(owner, {"red": [], "pending": 0, "stale": 0})
+                    people[owner][row.last_state] += 1
+    reds.sort(key=lambda c: (-c.streak, c.title))
+
+    groups = []
+    for owner, g in missing.items():
+        n = len(g["names"])
+        word = "late" if g["stale"] and not g["pending"] else "not in yet"
+        groups.append(TvNeed(
+            kind="missing", badge=word[0].upper() + word[1:],
+            title=owner or "No owner", owner=owner,
+            step=f"{_tv_plural(n, 'number')} {word}", names=g["names"], count=n))
+    groups.sort(key=lambda c: (-c.count, c.owner == "", c.title))
+
+    cards = reds + groups
+    more = 0
+    if len(cards) > TV_NEEDS_CARDS:
+        more = sum(c.count for c in cards[TV_NEEDS_CARDS - 1:])
+        cards = cards[:TV_NEEDS_CARDS - 1]
+
+    strip = []
+    for owner, p in people.items():
+        reds_n, late, pend = len(p["red"]), p["stale"], p["pending"]
+        if sum(map(bool, (reds_n, late, pend))) == 1:
+            if reds_n == 1 and len(p["red"][0]) <= 26:
+                line = f"{p['red'][0]} is red"
+            elif reds_n:
+                line = f"{_tv_plural(reds_n, 'number')} red"
+            elif late:
+                line = f"{_tv_plural(late, 'number')} late"
+            else:
+                line = f"{_tv_plural(pend, 'number')} not in yet"
+        else:
+            line = " · ".join(part for part in (
+                f"{reds_n} red" if reds_n else "",
+                f"{late} late" if late else "",
+                f"{pend} not in yet" if pend else "") if part)
+        strip.append({"name": owner, "line": line, "reds": reds_n,
+                      "count": reds_n + late + pend})
+    strip.sort(key=lambda d: (-d["reds"], -d["count"], d["name"]))
+    return cards, more, strip[:TV_NEEDS_PEOPLE], max(0, len(strip) - TV_NEEDS_PEOPLE)
+
+
+def build_tv(con: sqlite3.Connection, now: datetime, oto: bool = False) -> TvVM:
+    """`oto` is features.oto_enabled, read by the caller from the REAL db:
+    settings never live in the demo copy this connection may be."""
     from .db import get_setting
     vm = build_grid(con, now)
 
@@ -784,11 +1057,16 @@ def build_tv(con: sqlite3.Connection, now: datetime) -> TvVM:
                     key=_severity_key)
     columns, board_rows, board_secs = _layout_board(groups)
 
+    needs, needs_more, people, more_people = _tv_needs(vm, off_tv, oto)
+    ceo, _ = ceo_for(con, now, rows)
     return TvVM(vm=vm, mrr=mrr, columns=columns,
                 board_rows=board_rows, board_secs=board_secs,
                 actions=actions[:3], more_actions=max(0, len(actions) - 3),
-                rows=rows, ceo=build_ceo(con, ceo_rows(con, now, rows)),
-                roster=roster, roster_cols=_roster_cols(len(roster)))
+                rows=rows,
+                ceo=ceo,
+                roster=roster, roster_cols=_roster_cols(len(roster)),
+                needs_people=people, needs_more_people=more_people,
+                needs=needs, needs_more=needs_more, oto=oto)
 
 
 # ---------------------------------------------------- the CEO view model
@@ -801,7 +1079,10 @@ class CeoTile:
     pct: Optional[float]      # share of target 0-100, drives the ring
     pct_display: str          # "82%" / ""
     dash: Optional[float]     # stroke-dasharray length for a r=45 ring
-    pct_note: str             # "of target" / "within budget" / ""
+    pct_note: str             # "of goal" / "on budget" / ""
+    # False when the metric sits in a HIDDEN section: nobody is asked for it
+    # in My numbers or a nudge, so an empty tile must not wear an owner's face.
+    asked: bool = True
 
 
 @dataclass
@@ -814,6 +1095,7 @@ class CeoVM:
     margin_state: str
     bars: list            # bottom-line bars: {label, display, pct, cls}
     bars_note: str        # which week the bars read from
+    numbers: int = 0      # tiles that show a number; the TV wants 4 or more
 
 
 @dataclass
@@ -894,7 +1176,8 @@ def build_breakdowns(con: sqlite3.Connection, ceo: "CeoVM", rows: list[BoardRow]
     return out
 
 
-def build_ceo(con: sqlite3.Connection, rows: list[BoardRow]) -> CeoVM:
+def build_ceo(con: sqlite3.Connection, rows: list[BoardRow],
+              not_asked: frozenset | set = frozenset()) -> CeoVM:
     """Arrange the board's rows into the seven CEO slots (app/ceo.py owns the
     slots and the mapping). Derived numbers - close rate, revenue per new
     customer, margin - are computed here at render time and never stored, and
@@ -910,12 +1193,12 @@ def build_ceo(con: sqlite3.Connection, rows: list[BoardRow]) -> CeoVM:
         note = ""
         if pct is not None:
             note = ("on budget" if r.direction == "down" and pct >= 100
-                    else "of budget" if r.direction == "down" else "of target")
+                    else "of budget" if r.direction == "down" else "of goal")
         tiles[slot.key] = CeoTile(
             slot=slot.key, number=f"{i:02d}", label=slot.label, row=r, pct=pct,
             pct_display=(f"{pct:.0f}%" if pct is not None else ""),
             dash=(round(pct / 100 * _RING, 1) if pct is not None else None),
-            pct_note=note)
+            pct_note=note, asked=not (r and r.metric_id in not_asked))
 
     def same_week(*keys: str) -> Optional[list[BoardRow]]:
         rs = [tiles[k].row for k in keys]
@@ -959,7 +1242,20 @@ def build_ceo(con: sqlite3.Connection, rows: list[BoardRow]) -> CeoVM:
     return CeoVM(tiles=tiles, mapped=sum(1 for t in tiles.values() if t.row),
                  close_rate=close_rate, per_conversion=per_conversion,
                  margin=margin, margin_state=margin_state,
-                 bars=bars, bars_note=bars_note)
+                 bars=bars, bars_note=bars_note,
+                 numbers=sum(1 for t in tiles.values()
+                             if t.row and t.row.latest_display != "-"))
+
+
+def ceo_for(con: sqlite3.Connection, now: datetime, rows: list[BoardRow]):
+    """The CeoVM for the board `rows`, plus every row it drew from (hidden-
+    section slots included). Tiles whose metric lives in a hidden section are
+    marked not asked: no nudge or My numbers page ever asks for them."""
+    all_rows = ceo_rows(con, now, rows)
+    have = {r.metric_id for r in rows}
+    return build_ceo(con, all_rows,
+                     not_asked={r.metric_id for r in all_rows
+                                if r.metric_id not in have}), all_rows
 
 
 # ------------------------------------------- revenue per employee, monthly

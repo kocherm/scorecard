@@ -1,74 +1,136 @@
 {% extends "base.html" %}
 {% block title %}Account{% endblock %}
 {% block content %}
+{% set viewing = request.state.impersonator %}
 <div class="page-head">
-  <div class="eyebrow">Account</div>
-  <h1>{{ user['display_name'] }}</h1>
-  <p class="page-sub">{{ user['email'] }} &middot; {{ user['role'] }}</p>
+  <h1>Account</h1>
+  <p class="page-sub">{{ user['display_name'] }} &middot; {{ user['email'] }}</p>
 </div>
-{% if user['must_change_password'] %}
+{% if user['must_change_password'] and not limited %}
 <div class="flash warn">You are using a temporary password. Set your own below.</div>
 {% endif %}
-{% if flash %}<div class="flash {{ flash_kind or 'ok' }}">{{ flash }}</div>{% endif %}
-<div class="panel" style="max-width:480px">
-  <h2>Change password</h2>
-  <form method="post" action="/account/password">
-    <label>Current password</label>
-    <input type="password" name="current" autocomplete="current-password" required>
-    <label>New password ({{ min_len }}+ characters)</label>
-    <input type="password" name="new" minlength="{{ min_len }}"
-           autocomplete="new-password" required>
-    <button class="btn" type="submit" style="margin-top:14px">Update password</button>
-  </form>
-</div>
 
-<div class="panel" style="max-width:480px" data-passkey-block>
-  <h2>Passkeys</h2>
-  <p class="page-sub">Sign in with Touch ID, Windows Hello, or your phone
-    instead of typing a password. Your password still works - keep it, it is
-    how you get back in if you lose the device.</p>
-  <div id="passkey-msg"></div>
-  {# View-as shows the list but not the controls: a passkey added here would
-     belong to the person being viewed, not the admin doing the viewing, and
-     nothing they could later do would take it away. The 403 from require_self
-     is the actual control; this is so nobody meets it by surprise. #}
-  {% set viewing = request.state.impersonator %}
-  {% if keys %}
-  <table class="list">
-    <tr><th>Name</th><th>Added</th><th>Last used</th>{% if not viewing %}<th></th>{% endif %}</tr>
-    {% for k in keys %}
-    <tr>
-      <td>{{ k['name'] }}</td>
-      <td>{{ k['created_at'][:10] }}</td>
-      <td>{{ k['last_used_at'][:10] if k['last_used_at'] else 'never' }}</td>
-      {% if not viewing %}
-      <td>
-        <form method="post" action="/account/passkeys/{{ k['id'] }}/delete" style="display:inline">
-          <button class="btn danger sm">Remove</button>
-        </form>
-      </td>
-      {% endif %}
-    </tr>
-    {% endfor %}
-  </table>
-  {% else %}
-  <p class="page-sub">No passkeys yet.</p>
-  {% endif %}
-  {% if viewing %}
-  <p class="page-sub" style="margin-top:14px">Passkeys can only be added or
-    removed by {{ user['display_name'] }} themselves. Exit view-as to manage
-    your own.</p>
-  {% else %}
-  <div style="display:flex; gap:10px; align-items:end; margin-top:14px">
-    <div style="flex:1">
-      <label for="passkey-name">Name this device</label>
-      <input type="text" id="passkey-name" maxlength="60" placeholder="Work laptop">
+<div class="acct">
+<section class="panel acct-card" aria-labelledby="rem-t">
+  <h2 id="rem-t">My reminders</h2>
+  <dl class="acct-facts">
+    <div><dt>Where</dt><dd>{{ rem.where }}{% if not rem.reachable %}
+      <span class="acct-hint">Not set up yet. Ask an admin.</span>{% endif %}</dd></div>
+    <div><dt>When</dt><dd>{{ rem.when or "Off for everyone right now." }}</dd></div>
+  </dl>
+
+  <div class="acct-pause">
+    <h3 id="out-t">I'm out, pause my reminders</h3>
+    <p class="acct-hint">No messages while you are away.</p>
+    {% if viewing %}
+    <p class="acct-hint">Only {{ user['display_name'] }} can pause their own reminders.</p>
+    {% elif rem.paused_until %}
+    <div class="acct-paused" role="status">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>
+      <span><b>Paused until {{ rem.paused_until.strftime('%a %b %-d') }}.</b>
+        Your rows show &ldquo;Out&rdquo; on the board.</span>
     </div>
-    <button class="btn" type="button" id="passkey-add">Add a passkey</button>
+    <form method="post" action="/account/reminders">
+      <input type="hidden" name="pause" value="off">
+      <button class="acct-link" type="submit">Turn my reminders back on</button>
+    </form>
+    {% else %}
+    <div class="acct-choices" role="group" aria-labelledby="out-t">
+      <form method="post" action="/account/reminders">
+        <input type="hidden" name="pause" value="week">
+        <button class="btn acct-choice" type="submit"
+                title="Back on {{ rem.week_until.strftime('%a %b %-d') }}">This week</button>
+      </form>
+      <a class="btn secondary acct-choice {% if pick_date %}on{% endif %}"
+         href="/account?pick=date#out-t">Until a date</a>
+    </div>
+    {% if pick_date %}
+    <form method="post" action="/account/reminders" class="acct-date">
+      <input type="hidden" name="pause" value="date">
+      <label for="until">I'm back on</label>
+      <div class="acct-date-row">
+        <input type="date" id="until" name="until" required
+               min="{{ rem.min_date }}" max="{{ rem.max_date }}">
+        <button class="btn" type="submit">Pause</button>
+      </div>
+    </form>
+    {% endif %}
+    {% endif %}
   </div>
-  {% endif %}
+</section>
+
+<section class="panel acct-card acct-folds">
+  <details {% if pw_open or (user['must_change_password'] and not limited) %}open{% endif %}>
+    <summary>Password</summary>
+    <div class="acct-fold">
+    {% if limited %}
+      <p class="acct-hint">You came in from a Slack link.
+        <a href="/login?next=/account">Sign in to change</a> your password.</p>
+    {% else %}
+      <form method="post" action="/account/password">
+        <label for="pw-cur">Current password</label>
+        <input type="password" id="pw-cur" name="current" autocomplete="current-password" required>
+        <label for="pw-new">New password ({{ min_len }}+ characters)</label>
+        <input type="password" id="pw-new" name="new" minlength="{{ min_len }}"
+               autocomplete="new-password" required>
+        <button class="btn" type="submit" style="margin-top:14px">Save password</button>
+      </form>
+    {% endif %}
+    </div>
+  </details>
+  <details data-passkey-block>
+    <summary>Sign in with Face ID or fingerprint</summary>
+    <div class="acct-fold">
+    {% if limited %}
+      <p class="acct-hint">You came in from a Slack link.
+        <a href="/login?next=/account">Sign in to change</a> this.</p>
+    {% else %}
+      <p class="acct-hint">Skip typing your password on this device. Keep your
+        password too. It gets you back in if you lose the device.</p>
+      <div id="passkey-msg"></div>
+      {# View-as shows the list but not the controls: a passkey added here would
+         belong to the person being viewed, not the admin doing the viewing, and
+         nothing they could later do would take it away. The 403 from require_self
+         is the actual control; this is so nobody meets it by surprise. #}
+      {% if keys %}
+      <table class="list">
+        <tr><th>Device</th><th>Added</th><th>Last used</th>{% if not viewing %}<th></th>{% endif %}</tr>
+        {% for k in keys %}
+        <tr>
+          <td>{{ k['name'] }}</td>
+          <td>{{ k['created_at'][:10] }}</td>
+          <td>{{ k['last_used_at'][:10] if k['last_used_at'] else 'never' }}</td>
+          {% if not viewing %}
+          <td>
+            <form method="post" action="/account/passkeys/{{ k['id'] }}/delete" style="display:inline">
+              <button class="btn danger sm">Remove</button>
+            </form>
+          </td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </table>
+      {% else %}
+      <p class="acct-hint">None set up yet.</p>
+      {% endif %}
+      {% if viewing %}
+      <p class="acct-hint">Only {{ user['display_name'] }} can add or remove
+        these. Exit view-as to manage your own.</p>
+      {% else %}
+      <div class="acct-date-row" style="margin-top:12px">
+        <div style="flex:1">
+          <label for="passkey-name">Name this device</label>
+          <input type="text" id="passkey-name" maxlength="60" placeholder="Work laptop">
+        </div>
+        <button class="btn" type="button" id="passkey-add">Add this device</button>
+      </div>
+      {% endif %}
+    {% endif %}
+    </div>
+  </details>
+</section>
 </div>
-{% if not request.state.impersonator %}
+{% if not viewing and not limited %}
 <script src="/static/passkey.js?v={{ static_v }}" defer></script>
 {% endif %}
 {% endblock %}

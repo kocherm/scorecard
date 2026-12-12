@@ -79,7 +79,7 @@ def test_viewer_gets_neither_pencil_nor_mount_nor_route(env):
     client = env
     login(client, "vi@x.co")
     r = client.get("/")
-    assert "Read-only view" in r.text
+    assert "You can look, not change." in r.text
     assert 'class="mpen"' not in r.text
     assert 'id="quickedit"' not in r.text
     assert client.get("/quick/1").status_code == 403
@@ -103,7 +103,8 @@ def test_dialog_opens_on_the_due_week_with_the_owner_named(env):
     assert f'hx-post="/quick/1/{due_week()}"' in r.text
     assert f'<option value="{due_week()}" selected>' in r.text.replace("\n", " ")
     # The admin is told whose metric they are about to write.
-    assert "Eddie Owner" in r.text and "owns this" in r.text
+    assert "Owner: Eddie Owner" in r.text
+    assert "Week of " in r.text
     assert "qeOpen()" in r.text
 
 
@@ -136,9 +137,9 @@ def test_save_writes_the_number_and_swaps_the_whole_row_out_of_band(env):
     r = client.post(f"/quick/1/{due_week()}", data={"value": "7"})
     assert r.status_code == 200
     assert 'id="mrow-1"' in r.text and 'hx-swap-oob="true"' in r.text
-    # The row, not the cell: Actual and the subtotal ride along.
-    assert 'class="pin actual">7<' in r.text
-    assert "7" in r.text
+    # The row, not the cell: the month total rides along.
+    assert 'class="subtotal col-sum' in r.text
+    assert ">7</span>" in squash(r.text).replace("> ", ">")
     with dbm.get_db() as con:
         e = con.execute("SELECT * FROM entries WHERE metric_id=1 AND week_start=?",
                         (due_week(),)).fetchone()
@@ -238,24 +239,75 @@ def test_dialog_warns_when_an_automation_owns_the_number(env):
     edit is gone by morning. Say so before the edit, not in a support call."""
     client = env
     login(client)
-    assert "An automation writes this metric" not in client.get("/quick/1").text
+    warn = "A computer fills in this number. If you change it here, it will change back."
+    assert warn not in client.get("/quick/1").text
     with dbm.get_db() as con:
         con.execute("""INSERT INTO entry_audit (metric_id, week_start, new_numeric,
                                                 source) VALUES (1, ?, 3, 'api')""",
                     (due_week(),))
-    assert "An automation writes this metric" in client.get("/quick/1").text
+    assert warn in client.get("/quick/1").text
 
 
-# ------------------------------- the inline cell editor now swaps its row too
-def test_clicking_a_cell_still_edits_and_now_refreshes_the_whole_row(env):
+# --------------------------------- one way to change a number: cells open it
+def test_cells_open_the_quick_editor_on_their_own_week(env):
     client = env
     login(client)
-    r = client.get(f"/cell/1/{due_week()}/edit")
-    assert "cell-form" in r.text and 'hx-swap="none"' in r.text
-    r = client.post(f"/cell/1/{due_week()}", data={"value": "6"})
-    assert r.status_code == 200
-    assert 'id="mrow-1"' in r.text
-    assert 'class="pin actual">6<' in r.text
+    body = client.get("/").text
+    assert f'hx-get="/quick/1?week={due_week()}"' in body
+    assert f'hx-get="/quick/1?week={cur_week()}"' in body
+    assert "/cell/" not in body and "cell-form" not in body
+    # The inline cell editor and its routes are gone.
+    assert client.get(f"/cell/1/{due_week()}/edit").status_code == 404
+    assert client.post(f"/cell/1/{due_week()}", data={"value": "6"}).status_code in (404, 405)
+
+
+def test_every_week_the_board_shows_can_be_opened(env):
+    """A cell names its week; if the dialog could not offer it, it would
+    silently open last week instead. Every board week must be on offer."""
+    client = env
+    login(client)
+    body = client.get("/").text
+    import re
+    weeks = sorted(set(re.findall(r'hx-get="/quick/1\?week=([0-9-]+)"', body)))
+    assert len(weeks) >= 5
+    for w in weeks:
+        r = client.get("/quick/1", params={"week": w})
+        assert f'hx-post="/quick/1/{w}"' in r.text, w
+
+
+def test_dialog_shows_the_week_before_and_the_goal(env):
+    client = env
+    login(client)
+    prev = (wk.parse_week(due_week()) - timedelta(days=7)).isoformat()
+    with dbm.get_db() as con:
+        for w in (prev, due_week()):
+            y, q = wk.quarter_of(wk.parse_week(w))
+            con.execute("INSERT OR IGNORE INTO targets (metric_id,year,quarter,"
+                        "baseline_value,stretch_value) VALUES (1,?,?,6,6)", (y, q))
+    client.post(f"/quick/1/{prev}", data={"value": "7"})
+    r = squash(client.get("/quick/1").text)
+    assert "Week before <b>7</b>" in r and "Goal <b>6</b>" in r
+    assert 'aria-label="One less"' in r and 'aria-label="One more"' in r
+    assert 'class="qe-save"' in r
+
+
+def test_save_says_what_it_saved_and_marks_the_row(env):
+    client = env
+    login(client)
+    r = client.post(f"/quick/1/{due_week()}", data={"value": "8"})
+    d = wk.parse_week(due_week())
+    assert f"Saved: Eddie Calls, {d.strftime('%b')} {d.day} = 8" in r.text
+    assert 'id="toast"' in r.text and 'hx-swap-oob="true"' in r.text
+    assert 'class="just-saved"' in r.text
+    # The lede still leads the response: htmx picks its parser from the first tag.
+    assert r.text.startswith('<div id="board-lede"')
+
+
+def test_save_updates_the_my_numbers_badge(env):
+    client = env
+    login(client, "ed@x.co")                       # Eddie owns all three
+    r = client.post(f"/quick/1/{due_week()}", data={"value": "8"})
+    assert 'id="nav-badge-mynumbers" hx-swap-oob="true">2<' in r.text
 
 
 def test_save_refreshes_the_summary_above_the_grid(env):
@@ -273,12 +325,10 @@ def test_save_refreshes_the_summary_above_the_grid(env):
     client.post(f"/quick/1/{prev}", data={"value": "1"})
     client.post(f"/quick/1/{due_week()}", data={"value": "1"})
     board = squash(client.get("/").text)
-    assert "File 1-3-1" in board
-    assert "0 of 3</b> on target" in board and "needs a 1-3-1" in board
+    assert "0 of 3</b> on goal" in board and "Red 2 weeks in a row." in board
 
     r = client.post(f"/quick/1/{due_week()}", data={"value": "12"})
     assert 'id="board-lede" hx-swap-oob="true"' in r.text
     after = squash(r.text)
-    assert "1 of 3</b> on target" in after
-    assert "needs a 1-3-1" not in after
-    assert "File 1-3-1" not in after
+    assert "1 of 3</b> on goal" in after
+    assert "Red 2 weeks in a row." not in after

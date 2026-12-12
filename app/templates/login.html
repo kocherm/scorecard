@@ -9,30 +9,46 @@
 </head>
 <body class="login-page">
   <div class="login-card">
-    <div class="brandline"><span class="seam"></span><span class="wordmark">APRENDIO</span></div>
-    <h1>Company Scorecard</h1>
-    {% if error %}<div class="flash err">{{ error }}</div>
-    {#- why=full: a check-in-link session was refused (auth.full_login_required).
-        Keyed off a fixed code; the text is never read from the URL. -#}
-    {% elif request.query_params.get('why') == 'full' %}<div class="flash warn">Sign in with your password to do that.</div>{% endif %}
-    <form method="post" action="/login">
+    <div class="brandline"><span class="seam"></span><span class="wordmark">Scorecard</span></div>
+    {% if error %}<div class="flash err" role="alert">{{ error }}</div>{% endif %}
+    {#- why: a fixed code (main.LOGIN_WHY), never text from the URL. -#}
+    {% if why %}{% set lead, rest = (why.split('. ', 1) + [''])[:2] %}
+    <div class="login-why" role="status">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7.5v5.5"></path><path d="M12 16.5h.01"></path></svg>
+      <span><b>{{ lead }}.</b> {{ rest }}</span>
+    </div>
+    {% endif %}
+    {% if heading %}
+    <div class="login-head">
+      <h1>{{ heading }}</h1>
+      <p>We'll take you right back to it.</p>
+    </div>
+    {% elif not why %}
+    <div class="login-head"><h1>Sign in</h1></div>
+    {% endif %}
+    {% if passkeys_on %}
+    <div data-passkey-block class="login-passkey">
+      <div id="passkey-error"></div>
+      <button class="btn login-faceid" type="button" id="passkey-signin"
+              data-next="{{ next }}">
+        <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2"></path><path d="M16 4h2a2 2 0 0 1 2 2v2"></path><path d="M20 16v2a2 2 0 0 1-2 2h-2"></path><path d="M8 20H6a2 2 0 0 1-2-2v-2"></path><path d="M9 10v1"></path><path d="M15 10v1"></path><path d="M9.5 15a3.5 3.5 0 0 0 5 0"></path></svg>
+        <span>Sign in with Face ID or fingerprint</span></button>
+      <div class="login-or">or use your password</div>
+    </div>
+    <script src="/static/passkey.js?v={{ static_v }}" defer></script>
+    {% endif %}
+    <form method="post" action="/login" class="login-form">
+      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
       <label for="email">Email</label>
-      <input type="email" id="email" name="email" required autofocus
+      <input type="email" id="email" name="email" required
+             {% if not passkeys_on %}autofocus{% endif %}
              autocomplete="username webauthn">
       <label for="password">Password</label>
       <input type="password" id="password" name="password" required
              autocomplete="current-password">
-      <button class="btn" type="submit">Sign in</button>
+      <button class="btn {% if passkeys_on %}secondary{% endif %}" type="submit">Sign in</button>
     </form>
-    <p class="page-sub" style="margin-top:14px"><a href="/forgot">Forgot your password?</a></p>
-    {% if passkeys_on %}
-    <div data-passkey-block style="margin-top:18px">
-      <div id="passkey-error"></div>
-      <button class="btn secondary" type="button" id="passkey-signin"
-              style="width:100%">Sign in with a passkey</button>
-    </div>
-    <script src="/static/passkey.js?v={{ static_v }}" defer></script>
-    {% endif %}
+    <p class="login-forgot"><a href="/forgot">Forgot your password?</a></p>
   </div>
 </body>
 </html>

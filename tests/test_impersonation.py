@@ -60,7 +60,7 @@ def test_admin_views_as_editor_and_back(env):
 def test_writes_while_impersonating_audit_the_real_admin(env):
     client = env
     client.post("/admin/users/2/impersonate")
-    assert client.post(f"/cell/1/{week()}", data={"value": "9"}).status_code == 200
+    assert client.post(f"/quick/1/{week()}", data={"value": "9"}).status_code == 200
     with dbm.get_db() as con:
         e = con.execute("SELECT * FROM entries WHERE metric_id=1").fetchone()
         a = con.execute("SELECT * FROM entry_audit WHERE metric_id=1").fetchone()
@@ -72,8 +72,9 @@ def test_viewer_target_gets_read_only_surface(env):
     client = env
     client.post("/admin/users/3/impersonate")
     r = client.get("/")
-    assert "Read-only view" in r.text
-    assert client.post(f"/cell/1/{week()}", data={"value": "5"}).status_code == 403
+    assert "You can look, not change." in r.text
+    assert 'class="mpen"' not in r.text
+    assert client.post(f"/quick/1/{week()}", data={"value": "5"}).status_code == 403
 
 
 def test_non_admin_cannot_impersonate(env):

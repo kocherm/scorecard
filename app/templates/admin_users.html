@@ -1,14 +1,25 @@
 {% extends "base.html" %}
-{% block title %}Users{% endblock %}
+{% block title %}People{% endblock %}
 {% block content %}
 <div class="page-head">
   <div class="eyebrow">Admin</div>
-  <h1>Users</h1>
+  <h1>People</h1>
+  <p class="page-sub">Who can sign in, what they can do, and where their reminders go.</p>
 </div>
 {% if temp_password %}
-<div class="flash ok">Temporary password for <strong>{{ temp_user }}</strong>:
-  <span class="mono">{{ temp_password }}</span> &mdash; share it now; it is not shown
-  again. They will be asked to change it on first sign-in.</div>
+<div class="flash ok usr-temp">
+  <div>Temporary password for <strong>{{ temp_user }}</strong>:
+    <span class="mono">{{ temp_password }}</span>. Give it to them now. It is not shown
+    again, and they pick their own when they sign in.</div>
+  <div class="usr-next"><b>Next: give them numbers to own.</b>
+    <a class="btn secondary sm" href="/admin/metrics">Open Metrics</a>
+    {% if can_match %}
+    <form method="post" action="/admin/status/match-ids">
+      <button class="btn secondary sm" type="submit">Match Slack IDs from email</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
 {% endif %}
 {% if flash %}<div class="flash {{ flash_kind or 'ok' }}">{{ flash }}</div>{% endif %}
 {% if orphans %}
@@ -26,6 +37,7 @@
 {% endif %}
 
 <div class="panel usr-panel">
+  <div class="usr-wrap">
   {# The table shows INFORMATION; every control lives in the row's drawer. It
      used to be five columns of controls and two of data, with a dropdown, a
      text box and a Save button inside a single table cell. #}
@@ -33,14 +45,14 @@
     <thead>
       <tr>
         <th>Name</th>
-        <th>Role</th>
-        <th class="r">
+        <th>Can</th>
+        <th class="r usr-sm-hide">
           <a href="/admin/users?sort={{ '' if sort == 'owned' else 'owned' }}"
              class="usr-sort {{ 'on' if sort == 'owned' }}"
              title="Sort by how much of the board each person carries">Metrics owned</a>
         </th>
-        <th>Last entry</th>
-        <th>Status</th>
+        <th class="usr-sm-hide">Last entry</th>
+        <th class="usr-sm-hide">Status</th>
         <th></th>
       </tr>
     </thead>
@@ -51,8 +63,8 @@
           <span class="usr-name">{{ u['display_name'] }}</span>
           <span class="usr-mail">{{ u['email'] }}</span>
         </td>
-        <td><span class="chip role-{{ u['role'] }}">{{ u['role'] }}</span></td>
-        <td class="r">
+        <td><span class="chip role-{{ u['role'] }}">{{ role_labels[u['role']] }}</span></td>
+        <td class="r usr-sm-hide">
           {%- if u['owned'] %}
           {# A share of the board, not just a count: the imbalance is the point. #}
           <span class="usr-owned">{{ u['owned'] }}</span>
@@ -61,8 +73,8 @@
           </span>
           {%- else %}<span class="usr-none">&mdash;</span>{% endif %}
         </td>
-        <td class="note">{{ u['last_entry'][:10] if u['last_entry'] else 'never' }}</td>
-        <td><span class="chip {{ 'on' if u['is_active'] else 'off' }}">{{ 'active' if u['is_active'] else 'deactivated' }}</span></td>
+        <td class="note usr-sm-hide">{{ u['last_entry'][:10] if u['last_entry'] else 'never' }}</td>
+        <td class="usr-sm-hide"><span class="chip {{ 'on' if u['is_active'] else 'off' }}">{{ 'active' if u['is_active'] else 'deactivated' }}</span></td>
         <td class="r">
           {% set is_open = u['id'] == open_uid %}
           <button type="button" class="btn secondary sm usr-toggle"
@@ -72,18 +84,19 @@
       </tr>
       <tr class="usr-drawer" id="usr-{{ u['id'] }}"{% if not is_open %} hidden{% endif %}>
         <td colspan="6">
+          {% if is_open and drawer_msg %}<p class="usr-saved saved-flash" role="status">{{ drawer_msg }}</p>{% endif %}
           <div class="usr-grid">
 
             <section>
-              <h3>Role</h3>
+              <h3>What they can do</h3>
               <form method="post" action="/admin/users/{{ u['id'] }}/role">
-                <select name="role" onchange="this.form.submit()"
-                        {% if u['id'] == user['id'] %}disabled{% endif %}
-                        title="Admin manages everything. Editor updates metrics. Viewer is read-only.">
+                <select name="role" onchange="this.form.submit()" aria-label="What {{ u['display_name'] }} can do"
+                        {% if u['id'] == user['id'] %}disabled{% endif %}>
                   {% for r in ['admin', 'editor', 'viewer'] %}
-                  <option value="{{ r }}" {% if u['role'] == r %}selected{% endif %}>{{ r }}</option>
+                  <option value="{{ r }}" {% if u['role'] == r %}selected{% endif %}>{{ role_labels[r] }}</option>
                   {% endfor %}
                 </select>
+                <noscript><button class="btn secondary sm">Save</button></noscript>
               </form>
               {% if u['id'] == user['id'] %}
               <p class="note">You cannot change your own role.</p>
@@ -91,7 +104,7 @@
             </section>
 
             <section>
-              <h3>Where nudges go</h3>
+              <h3>Where reminders go</h3>
               {% set ch = u['notify_channel'] or 'slack' %}
               <form method="post" action="/admin/users/{{ u['id'] }}/notify" class="usr-notify">
                 <select name="notify_channel" aria-label="Notification channel">
@@ -101,13 +114,30 @@
                 </select>
                 <input type="text" name="address"
                        value="{{ (u['slack_member_id'] if ch == 'slack' else u['notify_address']) or '' }}"
-                       placeholder="U0123ABC / +1555&hellip; / chat ID"
+                       placeholder="U0123ABC"
                        aria-label="Address on that channel">
                 <button class="btn secondary sm">Save</button>
               </form>
-              <p class="note">Slack member ID, phone number, or Telegram chat ID.
-                Teams and Google Chat post to a shared channel and need no address.</p>
+              <p class="note">Slack: their member ID (Slack &rsaquo; their profile &rsaquo; &hellip; &rsaquo; Copy member ID).
+                Text: a phone number. Telegram: a chat ID. Teams and Google Chat need nothing here.</p>
             </section>
+
+            {% if ceo_by_person %}
+            <section>
+              <h3>CEO metrics</h3>
+              {% if u['role'] == 'admin' %}
+              <label class="usr-check"><input type="checkbox" checked disabled> Can see CEO metrics</label>
+              <p class="note">Admins always can.</p>
+              {% else %}
+              <form method="post" action="/admin/users/{{ u['id'] }}/ceo">
+                <label class="usr-check"><input type="checkbox" name="can_see_ceo" value="1"
+                       {% if u['can_see_ceo'] %}checked{% endif %} onchange="this.form.submit()">
+                  Can see CEO metrics</label>
+                <noscript><button class="btn secondary sm">Save</button></noscript>
+              </form>
+              {% endif %}
+            </section>
+            {% endif %}
 
             <section>
               <h3>Access</h3>
@@ -126,6 +156,8 @@
                 {% endif %}
                 <form method="post" action="/admin/users/{{ u['id'] }}/reset">
                   <button class="btn secondary sm"
+                          data-confirm="Reset {{ u['display_name'] }}'s password? They are signed out everywhere now."
+                          onclick="return confirm(this.dataset.confirm)"
                           title="Set a temporary password to read out. Signs them out everywhere immediately.">Reset password</button>
                 </form>
               </div>
@@ -165,7 +197,7 @@
               </form>
               {% endif %}
               {% else %}
-              <p class="note">None. Assign metrics on <a href="/admin/metrics">Sections &amp; metrics</a>.</p>
+              <p class="note">None yet. Give them numbers to own on <a href="/admin/metrics">Metrics</a>.</p>
               {% endif %}
             </section>
 
@@ -178,7 +210,9 @@
                 {%- if mine %}, so nobody is nudged for them: hand the {{ mine|length }} above to someone first{% endif %}.
                 {%- else %}Lets them sign in again with their existing password.{% endif %}</p>
               <form method="post" action="/admin/users/{{ u['id'] }}/toggle">
-                <button class="btn danger sm">{{ 'Deactivate' if u['is_active'] else 'Reactivate' }}</button>
+                <button class="btn danger sm"
+                        {% if u['is_active'] %}data-confirm="Deactivate {{ u['display_name'] }}? They are signed out and cannot sign in."
+                        onclick="return confirm(this.dataset.confirm)"{% endif %}>{{ 'Deactivate' if u['is_active'] else 'Reactivate' }}</button>
               </form>
             </section>
             {% endif %}
@@ -189,20 +223,23 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 
-  <details class="usr-add">
-    <summary>Add a user</summary>
+  <details class="usr-add"{% if flash_kind == 'err' %} open{% endif %}>
+    <summary>Add a person</summary>
     <form method="post" action="/admin/users" class="usr-addform">
-      <div><label>Name</label><input type="text" name="display_name" required></div>
-      <div><label>Email</label><input type="email" name="email" required></div>
-      <div><label>Role</label>
-        <select name="role">
-          <option value="editor">editor</option>
-          <option value="viewer">viewer</option>
-          <option value="admin">admin</option>
+      <div><label for="nu-name">Name</label><input type="text" id="nu-name" name="display_name" required></div>
+      <div><label for="nu-email">Email</label><input type="email" id="nu-email" name="email" required></div>
+      <div><label for="nu-role">They can</label>
+        <select name="role" id="nu-role">
+          <option value="editor">{{ role_labels['editor'] }}</option>
+          <option value="viewer">{{ role_labels['viewer'] }}</option>
+          <option value="admin">{{ role_labels['admin'] }}</option>
         </select></div>
-      <button class="btn" type="submit">Create</button>
-      <p class="note">A temporary password is shown once, here, on the next screen.</p>
+      <div><label for="nu-slack">Slack member ID (optional)</label>
+        <input type="text" id="nu-slack" name="slack_member_id" placeholder="U0123ABC" autocomplete="off"></div>
+      <button class="btn" type="submit">Add person</button>
+      <p class="note">With a Slack ID, their reminders work from day one. A temporary password shows once, on the next screen.</p>
     </form>
   </details>
 </div>

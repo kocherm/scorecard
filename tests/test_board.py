@@ -88,8 +88,8 @@ def test_overflow_label_reports_mixed_states():
     if hidden_states == {"green"}:
         assert g.overflow_label == "all green"
     else:
-        # worst state listed first, e.g. "3 pending · 5 green"
-        assert g.overflow_label.startswith(("1 pending", "2 pending", "3 pending"))
+        # worst state listed first, e.g. "3 not in yet · 5 green"
+        assert g.overflow_label.startswith(("1 not in yet", "2 not in yet", "3 not in yet"))
 
 
 def test_fold_never_hides_the_last_row():

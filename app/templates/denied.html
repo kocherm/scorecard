@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Not for your account - Scorecard</title>
+{% include "_head_icons.html" %}
+<link rel="stylesheet" href="/static/scorecard.css?v={{ static_v }}">
+</head>
+{#- The plain-words 403 (main.redirect_handler): a person followed a link to
+    something their role cannot do. One sentence and a way back. Standalone,
+    not base.html: the error handler has no signed-in user to draw a rail for. -#}
+<body class="denied-page">
+<main class="page denied">
+  <h1>{{ message }}</h1>
+  <p class="page-sub">Ask an admin if you need to change numbers.</p>
+  <a class="btn" href="/">Back to the board</a>
+</main>
+</body>
+</html>

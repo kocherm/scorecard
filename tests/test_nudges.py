@@ -1,7 +1,7 @@
 """Nudge sweep: DMs list exactly the missing metrics with targets and a magic
 link, dedupe per metric+week+kind, and every kill switch works."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -54,15 +54,18 @@ def test_nudge_dm_lists_missing_with_targets_and_link(env):
     assert alerts.nudge_sweep("nudge1", NOW) == 1  # Mo has no slack id -> only Eddie
     member, text = dms[0]
     assert member == "U123"
-    assert "1. Calls (target 10)" in text or "1. Calls (target 12)" in text
-    assert "2. Acme Health (G/Y/R - target G)" in text
-    assert "Still missing:" in text
+    assert text.startswith(
+        f"Please add your 2 numbers for the week of {DUE.strftime('%b %-d')}.")
+    assert "1. Calls (goal 10)" in text or "1. Calls (goal 12)" in text
+    assert "2. Acme Health (goal G)" in text
     # Slack renders <url|label>, so the link is a phrase rather than a wall of
     # query string - and it leads, ahead of the typed-reply shortcut.
-    assert "|Update your numbers here>" in text
+    assert "|Add my numbers>" in text
     assert "<https://score.example.com/checkin?t=" in text
-    assert text.index("Update your numbers here") < text.index("Still missing:")
-    assert 'Or, you can reply here like "1: 12, 2: G"' in text
+    assert text.index("Add my numbers") < text.index("1. Calls")
+    assert text.rstrip().endswith("Or reply here, like: 8, G")
+    for word in ("Q4-", "Q1-", "Q2-", "Q3-", "gray", "check-in", "target"):
+        assert word not in text
     with dbm.get_db() as con:
         rows = con.execute("SELECT metric_id FROM alerts_sent WHERE alert_type='nudge1'"
                            " ORDER BY metric_id").fetchall()
@@ -83,6 +86,26 @@ def test_same_round_is_idempotent_but_next_round_renudges_only_missing(env):
         dbm.upsert_entry(con, 1, DUE, value_numeric=11.0, source="manual", user_id=2)
     assert alerts.nudge_sweep("nudge2", NOW) == 1
     assert "Acme Health" in dms[-1][1] and "Calls" not in dms[-1][1]
+    # Numbering is fixed for the week: Acme Health is still "2."
+    assert "\n2. Acme Health" in dms[-1][1]
+    assert "add your 1 number for" in dms[-1][1]
+    assert dms[-1][1].rstrip().endswith("Or reply here, like: G")
+
+
+def test_a_paused_person_is_not_nudged(env):
+    dms = env
+    with dbm.get_db() as con:
+        con.execute("UPDATE users SET reminders_paused_until = ? WHERE id = 2",
+                    ((DUE + timedelta(days=60)).isoformat(),))
+    assert alerts.nudge_sweep("nudge1", NOW) == 0
+    assert dms == []
+    with dbm.get_db() as con:
+        run = con.execute("SELECT detail FROM sweep_runs WHERE kind='nudge1'").fetchone()
+        assert "paused their reminders" in run["detail"]
+        assert con.execute("SELECT COUNT(*) FROM alerts_sent").fetchone()[0] == 0
+        # Resumes ON the date: a pause that ended yesterday is no pause.
+        con.execute("UPDATE users SET reminders_paused_until = '2000-01-03' WHERE id = 2")
+    assert alerts.nudge_sweep("nudge1", NOW) == 1
 
 
 def test_kill_switches(env):

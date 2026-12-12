@@ -72,7 +72,10 @@ def test_revoked_token_can_be_deleted_and_leaves_the_list(env):
     assert "Cleared 1 dead token" in r.text
     assert token(1)["cleared_at"] is not None
     assert visible() == []
-    assert "hermes" not in r.text.split("<h3>New token</h3>")[0].split("<table")[1]
+    listing = r.text.split("<h3>New token</h3>")[0]
+    # With nothing left, the list is the empty state, not an empty table.
+    assert "No API keys yet." in listing
+    assert "hermes" not in listing.split("API reference")[1]
 
 
 def test_active_token_is_never_deletable(env):
@@ -220,3 +223,13 @@ def test_migration_adds_the_column_to_an_older_db(tmp_path, monkeypatch):
         assert token_cleared.migrate(con) == []                  # idempotent
         row = con.execute("SELECT cleared_at FROM api_tokens").fetchone()
         assert row["cleared_at"] is None      # existing tokens stay on the page
+
+
+def test_new_key_form_defaults_to_read_only_and_offers_copy(env):
+    body = env.get("/admin/tokens").text
+    form = body.split('action="/admin/tokens" class="tok-form"')[1].split("</form>")[0]
+    assert '<option value="read" selected>read only</option>' in form
+    r = env.post("/admin/tokens", data={"name": "n8n"})
+    assert 'data-copy="tok-raw"' in r.text
+    with dbm.get_db() as con:
+        assert con.execute("SELECT scope FROM api_tokens WHERE name='n8n'").fetchone()[0] == "read"

@@ -62,6 +62,8 @@ def env(tmp_path, monkeypatch):
 
     with dbm.get_db() as con:
         dbm.init_db(con)
+        # /ceo is admins-only by default; these tests are about the page itself.
+        dbm.set_setting(con, "ceo_visibility", "everyone")
         con.execute("INSERT INTO sections (id, name, sort_order, is_enabled) VALUES (1,'Money',0,0)")
         for uid, role in ((1, "admin"), (3, "viewer")):
             con.execute(
@@ -123,7 +125,7 @@ def test_monthly_and_annualized_read_the_last_closed_month(env):
 
     html = env().get("/ceo?rpe=year").text
     assert money(12000 * 52 / 4) in html and "per employee per year" in html
-    assert "&times; 12" in html and "run rate" in html
+    assert "&times; 12" in html and "times 12" in html and "Per year" in html
     assert 'href="/ceo?rpe=year#rpe" class="on"' in html
 
 

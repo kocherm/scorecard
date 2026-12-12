@@ -61,9 +61,20 @@ Slack app manifest). Check `git grep` before every commit.
     consecutive_red_weeks skips PENDING weeks on purpose, so on a Tuesday
     when last week has no number yet the streak still reads 2, and claiming
     on it re-posted an escalation the channel already had.
-  - Red DMs are one per person, private channels only (deliver_secret). A
-    check-in nudge carries its magic link only where deliver_secret allows;
-    a shared channel gets the plain /checkin URL.
+  - Red DMs are one per person, private channels only (deliver_secret), and
+    carry a check-in magic link (`/checkin?t=..&next=/m/<id>`, or the 1-3-1
+    when features.oto_enabled). Minting it is a write, so the DM is composed
+    and COMMITTED before the send, like nudges. A check-in nudge carries its
+    magic link only where deliver_secret allows; a shared channel gets the
+    plain /checkin URL.
+  - Nudges, the Wednesday DM and red DMs skip anyone whose
+    users.reminders_paused_until is still ahead (features.reminders_paused;
+    they resume ON that date). The sweep records how many were skipped.
+  - DM numbering is pinned per person per WEEK (replies.pin_numbers):
+    later nudges reuse the first nudge's numbers and only append. Never
+    renumber from 1 - a reply to Monday's message would then write into
+    the wrong metric. A bare-value reply maps to the OPEN items' fixed
+    numbers, in order, only when the count matches exactly.
   - stale_sweep skips hidden sections, like check-in and nudges do.
     Otherwise it named people in the channel for numbers no DM ever asked
     them for.
@@ -135,9 +146,30 @@ Slack app manifest). Check `git grep` before every commit.
   a passkey to keep. auth.RequireRole refuses it on require_admin and
   otherwise allows only auth.link_scope_allows paths. That is default-deny,
   so a new route is closed to it until someone adds it on purpose.
-  require_self refuses it too. A refusal sends the person to
-  /login?why=full, and a password or passkey login replaces the session
-  with a full one.
+  require_self refuses it too (password, passkeys). A refusal sends the
+  person to /login?why=full&next=<page>, and a password or passkey login
+  replaces the session with a full one.
+  OWN-METRIC WRITES ONLY: a limited session may write a number or a 1-3-1
+  only for a metric it owns (dri_user_id). The allowlist lets /checkin/,
+  /quick/<id> and /131/ through by PATH; ownership needs the metric row, so
+  it is checked by main.require_editor_own_metric (a dependency, so it runs
+  before the handler body and so before any write) and
+  main._link_session_owns on the 1-3-1 routes. A new write route a link
+  session can reach must use one of them. It may also read /account and
+  POST /account/reminders (its own pause; refused under view-as), never
+  /cell/, admin, credentials or view-as.
+  Sign-in remembers the destination: RequireRole sends an unauthenticated
+  GET to /login?next=<path>; POST /login and passkey finish follow it only
+  through main._safe_next (_is_local_path, not /login) and never past a
+  forced password change. An htmx request with no session gets 401 +
+  HX-Redirect (/login?why=expired&next=<HX-Current-URL path>) - htmx
+  follows a 303 inside the XHR and would swap the login page into a cell.
+  The login banner text comes from fixed ?why= codes (main.LOGIN_WHY), and
+  "Sign in to see <metric>" names the metric only when the browser holds a
+  session cookie the server issued (auth.had_session); a stranger typing
+  /login?next=/m/7 must not read metric (often client) names. A check-in
+  link's own next= is narrower still (main._link_next: /checkin, /m/<id>,
+  /131/<id>/<week>), and a bad or expired link goes to /login?why=expired.
 - Other credential rules:
   - /tv hands out the display token, so it answers only private, loopback
     and link-local clients. That depends on --proxy-headers: behind the
@@ -152,6 +184,9 @@ Slack app manifest). Check `git grep` before every commit.
   - CrossSiteGuard refuses cross-site unsafe methods, checking
     Sec-Fetch-Site first and then Origin. A new machine endpoint (webhook,
     bearer route) must be added to its exemptions, or it gets a 403.
+  - A message that must survive a redirect ("Password saved.") rides
+    main.FLASH_COOKIE as a fixed CODE from FLASH_CODES, which render()
+    turns into `flash` once and clears. Never put text in it.
   - Never put {{ }} inside an on*= attribute or a <script> block: the
     browser decodes the HTML escaping before the JS runs. Pass values
     through a data- attribute. A test enforces this.
@@ -225,7 +260,9 @@ Slack app manifest). Check `git grep` before every commit.
   that takes a metric off the board and out of check-in, which a client on
   maintenance still needs. Keep new TV surfaces reading `columns`/`actions`
   rather than `rows`, or a hidden metric comes back.
-- /ceo is the CEO view as a PAGE (sidebar, everyone who can see the board),
+- /ceo is the CEO view as a PAGE (nav item and route gated by
+  features.can_see_ceo: admins, anyone with users.can_see_ceo, or everyone when
+  Settings > CEO metrics > Who can see it is 'Everyone'),
   drawn from the same build_ceo as the TV view. Two rules: slots may point into
   a HIDDEN section - hidden means off the board, check-in and nudges, not
   off the CEO's desk - so grid.ceo_rows adds those rows (building the hidden
@@ -290,10 +327,21 @@ Slack app manifest). Check `git grep` before every commit.
   of 10. A target is a PAIR - baseline scores weeks 1-6 and stretch the rest -
   so the POST refuses one without the other rather than leaving half a quarter
   scored against nothing.
-- Admin > Settings is three server-side groups (?tab=display|notify|advanced),
-  and SETTINGS_TABS in main.py is the single map from panel id to group. It is
-  what _settings_saved uses too: an anchor cannot land on a panel the active
-  tab is not rendering, so adding a panel means adding a row there.
+- Admin > Settings is ONE page of groups (TV, CEO metrics, Reminders, Red
+  numbers, Board, Screenshot mode, Connections), no tabs. Every row has an id
+  listed in main.SETTINGS_ANCHORS, every save returns to it ("?saved=<id>#<id>")
+  and a test checks each anchor renders exactly once. Switches, ticks and
+  selects save in place over htmx: the row's form posts all its own fields and
+  the answer is _settings_rows.html, every changed row swapped by id
+  (hx-swap-oob), so typed text elsewhere is never lost. Switches post an
+  explicit value to /admin/settings/switch/<name>, never a flip. One setting
+  can sit on two rows (alerts_enabled is both the Wednesday late list and the
+  red-number alert; SWITCH_ROWS re-renders both). Old ?tab= links scroll to
+  the group (SETTINGS_OLD_TABS). The "Needs fixing" strip is
+  readiness.needs_fixing: blocked checks in plain words, and a person who
+  cannot be reached as their own line linking to their People drawer
+  (readiness.person_url). Fix links are readiness.FIX_* anchors, shared with
+  the Status page.
 
 - /m/{id} (grid.build_metric) is the metric's own page: one quarter week by
   week, its 1-3-1s, and every write with its source. It scores through
@@ -330,9 +378,9 @@ Slack app manifest). Check `git grep` before every commit.
   column (sticky, so it survives the horizontal scroll) which opens a <dialog>
   quick editor: one metric, one week, one number, defaulting to the DUE week
   and with - / + for the "someone rang, that is one more" case. Clicking a cell
-  has always opened an inline editor, but nothing on the page said so and a
-  50px cell is not a touch target, so the number people came to the board to
-  change was the one thing the board did not offer. It is deliberately NOT a
+  opens the SAME dialog on that cell's week (the old inline cell editor and
+  /cell/* are gone: one way to change a number), so the dialog's week list
+  must cover every week the board shows. On a phone it is a bottom sheet. It is deliberately NOT a
   metric editor - renaming, re-owning and re-targeting are quarterly jobs with
   their own admin screens. Two rules: the - / + buttons move the FIELD and
   leave saving to Save, because every write lands in entry_audit and four taps
@@ -341,9 +389,9 @@ Slack app manifest). Check `git grep` before every commit.
   an error status is a Save button that silently does nothing.
 - A write from the board answers with EVERYTHING that number changed, and the
   shape of that response is load-bearing (main._render_row). The unit is the
-  ROW, not the cell - state dot, month subtotal, Actual, sparkline and the
-  1-3-1 badge are sibling cells - plus the lede and "Act on this" above the
-  grid, which are the same rows added up. Returning only the cell left five
+  ROW, not the cell - state dot, month subtotal, sparkline and the badges are
+  sibling cells - plus the lede and "Needs you" above the grid, which are the
+  same rows added up, a "Saved: ..." toast and the My numbers nav badge. Returning only the cell left five
   other numbers reading yesterday's answer, and left "0 of 5 on target" over a
   green row. Everything is hx-swap-oob and both callers swap "none". The order
   is not cosmetic: htmx picks its fragment parser from the response's FIRST tag
@@ -355,9 +403,17 @@ Slack app manifest). Check `git grep` before every commit.
   and a single Admin entry; the seven admin screens live in base.html's
   `admin_pages` list and render as a second-level .subnav on admin pages only.
   Add an admin screen by adding a row there - putting it in the rail puts a
-  quarterly job next to a weekly one. /admin lands on /admin/status, not the
-  metric editor: "does this instance work?" comes before "what shall I change?",
-  and that page is also the first-run setup list.
+  quarterly job next to a weekly one. /admin lands on Metrics, unless
+  readiness.needs_fixing has anything, when it lands on Settings, whose strip
+  lists it. Status stays a page (sorted blocked, check, then folded "working"
+  and grey "Not used" rows: an unused optional feature is readiness.OFF, not
+  amber).
+- Screenshot mode (was "demo data") is read only through features
+  (screenshot_mode_on / set_screenshot_mode); main._shot_on wraps it. It turns
+  itself off at the next midnight, asks "are you sure" before turning on, and
+  while on, render() sets request.state.screenshot_mode so base.html shows
+  _screenshot_banner.html on every full page (admins get "Turn off now", which
+  returns them to the page they were on).
 
 - /checkin is WEEK-major, not metric-major: one row per metric for ONE selected
   week (the due week, or the current week via the tab), with backfill moved to
@@ -444,8 +500,9 @@ uv export --frozen --no-dev --no-hashes --no-emit-project --format requirements-
 
 - The left rail is fixed at 196px and .page reserves 220px for it, so until
   the max-width:760px block existed a 414px phone got ~170px of content and the
-  board scrolled sideways as a whole page. That is why the rail collapses to a
-  52px icon strip there rather than being a styling nicety: "open the board and
+  board scrolled sideways as a whole page. That is why the rail becomes a
+  bottom tab bar WITH WORDS there (Board, My numbers, More), and the phone
+  board shows only name, last week and this week, rather than a styling nicety: "open the board and
   fix the number" has to be doable from a phone, which is where the pencil is
   for. Anything hover-only needs a (hover: none) branch for the same reason - a
   control that appears on hover is a control a phone never shows.

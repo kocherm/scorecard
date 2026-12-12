@@ -82,14 +82,14 @@ def test_default_is_the_full_board_alone(env):
     """Nothing changes for an instance that never opens the new panel."""
     with dbm.get_db() as con:
         assert dbm.get_setting(con, "display_views") is None
-    assert "Company Scorecard" in body(TestClient(env))
+    assert 'class="b-cols' in body(TestClient(env))
 
 
 def test_enabled_views_are_what_rotates(env):
     with dbm.get_db() as con:
         dbm.set_setting(con, "display_views", "key")
         dbm.set_setting(con, "display_rotate_seconds", "30")
-    assert "Key metrics" in body(TestClient(env))
+    assert "Key numbers" in body(TestClient(env))
 
 
 def test_a_view_with_nothing_to_show_is_skipped(env):
@@ -108,7 +108,7 @@ def test_a_view_with_nothing_to_show_is_skipped(env):
                                     source, entered_by_user_id)
                VALUES (1, ?, 10, 'manual', 1)""",
             (wk.last_closed_week(datetime.now(timezone.utc)).isoformat(),))
-    assert "Company Scorecard" in body(TestClient(env))   # fell back to the board
+    assert 'class="b-cols' in body(TestClient(env))   # fell back to the board
 
 
 def test_a_pinned_view_overrides_the_rotation_and_rides_into_the_poll(env):
@@ -116,7 +116,7 @@ def test_a_pinned_view_overrides_the_rotation_and_rides_into_the_poll(env):
         dbm.set_setting(con, "display_views", "board,key")
         dbm.set_setting(con, "display_rotate_seconds", "30")
     c = TestClient(env)
-    assert "Key metrics" in body(c, view="key")
+    assert "Key numbers" in body(c, view="key")
     page = c.get("/display", params={"token": "tok", "view": "key"}).text
     assert "view=key" in page          # the poll keeps the pin
     assert "view=" not in c.get("/display", params={"token": "tok"}).text
@@ -140,7 +140,7 @@ def test_screensaver_still_wins_over_any_view(env):
         dbm.set_setting(con, "screensaver_enabled", "1")
         dbm.set_setting(con, "screensaver_start", "00:00")
         dbm.set_setting(con, "screensaver_end", "23:59")
-    assert "Key metrics" not in body(TestClient(env))
+    assert "Key numbers" not in body(TestClient(env))
 
 
 def test_a_bad_view_name_falls_back_rather_than_500s(env):

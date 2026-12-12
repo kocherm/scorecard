@@ -12,7 +12,7 @@ import sqlite3
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time as dt_time, timedelta, timezone
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import quote, quote_plus, unquote, urlencode, urlsplit
 from functools import partial, wraps
 from pathlib import Path
 from typing import Optional
@@ -32,10 +32,12 @@ from migrate import passkeys as passkeys_migration
 from migrate import token_cleared
 from migrate import sweep_error
 from migrate import session_scope
+from migrate import ux_simplify
 
 from . import (admin_ops, alerts, ceo as ceom, channels, db as dbm, demo, entry_ops,
-               grid as gridm, passkeys, readiness, weeks as wk)
+               features, grid as gridm, passkeys, readiness, weeks as wk)
 from . import export as exportm, hints
+from . import features
 from .api import router as api_router
 from .api_docs import router as api_docs_router
 from .mcp import router as mcp_router
@@ -49,7 +51,9 @@ from .auth import (RESET_LINK_HOURS, ROTATE_GRACE_DAYS, ROTATE_GRACE_MAX,
                    require_admin, require_editor, require_self, require_viewer,
                    session_hash, user_from_request, verify_password)
 from .db import db_dep
-from .auth import CHECKIN_SCOPE, full_login_required, is_limited, session_ttl
+from .auth import (CHECKIN_SCOPE, full_login_required, had_session, is_limited,
+                   session_ttl)
+from . import features
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("scorecard")
@@ -61,12 +65,43 @@ templates.env.filters["qlabel"] = lambda w: wk.quarter_label(
 # Owner initials, the same way the TV derives them - one rule, so a person is
 # not "MK" on the board and "M" on the television.
 templates.env.filters["initials"] = gridm._initials
+# "Nov 30": the one way staff screens name a week (never Q4-W9).
+templates.env.filters["short_date"] = lambda w: gridm.short_date(
+    w if isinstance(w, date) else wk.parse_week(w))
 # A number the way it must appear inside an <input type=number>: no $,
 # no thousands separators, and no 5.0 where a person typed 5.
 templates.env.filters["plain"] = gridm.plain_value
 # "Why is this red?" - the title/aria-label sentence on each board cell.
 templates.env.globals["cell_hint"] = hints.cell_hint
 templates.env.filters["month_label"] = lambda k: datetime.strptime(k, "%Y-%m").strftime("%b %Y")
+
+
+def _nav_can_see_ceo(user) -> bool:
+    """Whether the nav offers CEO metrics. Its own short read of the REAL db
+    (settings and the user row live there), because base.html renders for
+    every page and not every route holds a connection to pass in."""
+    if user is None:
+        return False
+    if user["role"] == "admin":
+        return True
+    with dbm.get_db() as con:
+        return features.can_see_ceo(con, user)
+
+
+templates.env.globals["nav_can_see_ceo"] = _nav_can_see_ceo
+
+def _day_label(v) -> str:
+    """"Dec 11" from a date, a datetime or an ISO string ("2026-12-11" or a
+    "2026-12-11 14:03:00" timestamp). Staff screens never show ISO dates."""
+    if isinstance(v, (date, datetime)):
+        return v.strftime("%b %-d")
+    try:
+        return date.fromisoformat(str(v)[:10]).strftime("%b %-d")
+    except ValueError:
+        return str(v)
+
+
+templates.env.filters["day_label"] = _day_label
 # Cache-buster: changes whenever any hand-written static asset does, so a
 # browser never serves a stale scorecard.css or passkey.js after a deploy.
 templates.env.globals["static_v"] = str(int(max(
@@ -144,6 +179,9 @@ async def lifespan(app: FastAPI):
             log.info("Migration: %s", line)
         # sessions.scope: check-in links sign in with a LIMITED session
         for line in session_scope.migrate(con):
+            log.info("Migration: %s", line)
+        # users.can_see_ceo + users.reminders_paused_until (UX rework)
+        for line in ux_simplify.migrate(con):
             log.info("Migration: %s", line)
         if dbm.get_setting(con, "display_token") is None:
             dbm.set_setting(con, "display_token", secrets.token_urlsafe(24))
@@ -300,14 +338,99 @@ def favicon() -> FileResponse:
     return FileResponse(BASE / "static" / "favicon.ico")
 
 
+# One-shot messages that survive a redirect ("Password saved." on the page a
+# password change lands on). The cookie carries a fixed CODE, never text, so
+# nothing outside this map can ever be printed; base.html shows `flash`.
+FLASH_COOKIE = "scorecard_flash"
+FLASH_CODES = {"pw": "Password saved."}
+
+
+def _flash_after_redirect(resp: Response, request: Request, code: str) -> Response:
+    resp.set_cookie(FLASH_COOKIE, code, max_age=60, httponly=True, samesite="lax",
+                    secure=request.url.scheme == "https")
+    return resp
+
+
+# A one-shot SENTENCE that survives a redirect or an htmx HX-Refresh ("Saved:
+# Revenue $64,000 for week of Dec 7"): set on the response that saves, shown
+# and cleared by the next render(). It carries text, so it is SIGNED with a
+# per-process key - a cookie planted from a sibling subdomain cannot make this
+# page print words of its choosing. A restart drops a pending message, which
+# costs one sentence. Jinja escapes it on the way out as well.
+NOTE_COOKIE = "scorecard_note"
+_NOTE_KEY = secrets.token_bytes(32)
+
+
+def _note_sig(payload: str) -> str:
+    return hmac.new(_NOTE_KEY, payload.encode(), "sha256").hexdigest()[:32]
+
+
+def set_flash(resp: Response, text: str) -> Response:
+    payload = quote(text[:300], safe="")
+    resp.set_cookie(NOTE_COOKIE, f"{_note_sig(payload)}.{payload}", max_age=60,
+                    path="/", httponly=True, samesite="lax")
+    return resp
+
+
+def _read_note(raw: Optional[str]) -> Optional[str]:
+    sig, _, payload = (raw or "").partition(".")
+    if payload and hmac.compare_digest(sig, _note_sig(payload)):
+        return unquote(payload)
+    return None
+
+
 def render(request: Request, name: str, **ctx) -> HTMLResponse:
-    return templates.TemplateResponse(request, name, ctx)
+    code = request.cookies.get(FLASH_COOKIE)
+    if code and not ctx.get("flash") and code in FLASH_CODES:
+        ctx["flash"], ctx["flash_kind"] = FLASH_CODES[code], "ok"
+    raw = request.cookies.get(NOTE_COOKIE)
+    note = _read_note(raw)
+    if note and not ctx.get("flash"):
+        ctx["flash"] = note
+    # Full pages carry the screenshot-mode banner (base.html includes it), so
+    # they need to know whether it is on. Partials ("_x.html", htmx swaps)
+    # never show it, so they skip the read.
+    if not name.startswith("_") and not hasattr(request.state, "screenshot_mode"):
+        request.state.screenshot_mode = _screenshot_mode_now()
+    resp = templates.TemplateResponse(request, name, ctx)
+    if code:
+        resp.delete_cookie(FLASH_COOKIE)
+    if raw:
+        resp.delete_cookie(NOTE_COOKIE, path="/")
+    return resp
 
 
-# ---------------------------------------------------------------- demo mode
+# ---------------------------------------------------------- screenshot mode
+def _shot_on(con: sqlite3.Connection) -> bool:
+    """Screenshot mode (was "demo data"), past its midnight cut-off reading
+    as off. Every read goes through features; the settings key is not read
+    raw anywhere else."""
+    return features.screenshot_mode_on(con, datetime.now(timezone.utc))
+
+
+def _screenshot_mode_now() -> bool:
+    """For the banner. render() has no connection to hand, so this opens its
+    own: READ-ONLY, on this thread, closed before returning. It is not a
+    request connection (db_dep's one-per-request rule is about those), so it
+    deliberately does not go through dbm.connect, and a SELECT under WAL never
+    waits on the request's write lock."""
+    try:
+        uri = Path(dbm.DB_PATH).resolve().as_uri() + "?mode=ro"
+        con = sqlite3.connect(uri, uri=True, timeout=5)
+    except sqlite3.Error:
+        return False
+    try:
+        con.row_factory = sqlite3.Row
+        return _shot_on(con)
+    except sqlite3.Error:
+        return False
+    finally:
+        con.close()
+
+
 def data_db_dep(con: sqlite3.Connection = Depends(db_dep)):
     """Connection the board surfaces (grid, TV, cells, 1-3-1s) read AND write.
-    Normally the real DB; the throwaway demo DB while 'Display Demo Data' is
+    Normally the real DB; the throwaway demo DB while Screenshot mode is
     on. Auth, admin pages, alerts, and the JSON API always use db_dep - the
     toggle itself lives in the real DB, so real data can never be touched
     through a demo surface.
@@ -316,7 +439,7 @@ def data_db_dep(con: sqlite3.Connection = Depends(db_dep)):
     the SAME real connection the auth guard already used. A second connection
     here would deadlock: the auth guard's last_seen_at update holds the write
     lock until its dependency teardown, which only runs after the response."""
-    if dbm.get_setting(con, "display_demo_data", "0") != "1":
+    if not _shot_on(con):
         yield con
         return
     months = dbm.get_setting(con, "display_months", "2")
@@ -340,10 +463,30 @@ def _data_actor_id(con: sqlite3.Connection, user: sqlite3.Row) -> Optional[int]:
     return row["id"] if row else None
 
 
+# Machine paths keep FastAPI's JSON errors: their callers read the body.
+_JSON_ERROR_PREFIXES = ("/api/", "/mcp", "/slack/", "/inbound/", "/display", "/tv")
+
+
+def _wants_page(request: Request) -> bool:
+    """A person in a browser who followed a link: show words, not JSON."""
+    return (request.method in ("GET", "HEAD")
+            and not request.headers.get("HX-Request")
+            and not request.url.path.startswith(_JSON_ERROR_PREFIXES))
+
+
 @app.exception_handler(HTTPException)
 async def redirect_handler(request: Request, exc: HTTPException):
     if exc.status_code == 303 and exc.headers and "Location" in exc.headers:
         return RedirectResponse(exc.headers["Location"], status_code=303)
+    if exc.status_code == 403 and _wants_page(request):
+        # A viewer who taps a link meant for editors (a 1-3-1 in Slack, say)
+        # gets a sentence and a way back, not {"detail": "Insufficient role"}.
+        msg = ("You can look at this board, not change it."
+               if exc.detail in (None, "", "Insufficient role", "Forbidden")
+               else str(exc.detail))
+        resp = render(request, "denied.html", message=msg)
+        resp.status_code = 403
+        return resp
     from fastapi.exception_handlers import http_exception_handler
     return await http_exception_handler(request, exc)
 
@@ -373,17 +516,76 @@ def healthz():
 
 
 # ---------------------------------------------------------------- auth pages
+# Login banners, keyed by a FIXED code in ?why= - the text is never read
+# from the URL, or /login would print whatever a link told it to.
+LOGIN_WHY = {
+    "expired": "That link is too old. Use the link in this week's Slack "
+               "message, or sign in below.",
+    "full": "Your Slack link only opens your own numbers. Sign in to do more.",
+}
+_NEXT_METRIC = re.compile(r"^/(?:m|131)/(\d+)(?:[/?.]|$)")
+
+
+def _safe_next(target: str) -> str:
+    """next= as a redirect target, or '' - local paths only, and never back to
+    the sign-in pages themselves."""
+    if not target or not _is_local_path(target):
+        return ""
+    if target.split("?")[0] in ("/login", "/logout"):
+        return ""
+    return target
+
+
+def _next_heading(request: Request, con: sqlite3.Connection, nxt: str) -> Optional[str]:
+    """'Sign in to see Calls' when next= is a metric (or its 1-3-1) and this
+    browser held a session - see auth.had_session for why a stranger only ever
+    gets 'Sign in to keep going.'"""
+    m = _NEXT_METRIC.match(nxt or "")
+    if not m:
+        return None
+    if had_session(request, con):
+        row = con.execute("SELECT name FROM metrics WHERE id = ?",
+                          (int(m.group(1)),)).fetchone()
+        if row is not None:
+            return f"Sign in to see {row['name']}"
+    return "Sign in to keep going."
+
+
 def _login_render(request: Request, con: sqlite3.Connection,
-                  error: Optional[str]) -> HTMLResponse:
+                  error: Optional[str], nxt: Optional[str] = None) -> HTMLResponse:
     # The passkey button is hidden until at least one exists anywhere: on a
     # fresh instance it could only ever pop an empty authenticator prompt.
+    nxt = _safe_next(request.query_params.get("next", "") if nxt is None else nxt)
     return render(request, "login.html", error=error,
-                  passkeys_on=passkeys.any_registered(con))
+                  passkeys_on=passkeys.any_registered(con), next=nxt,
+                  why=LOGIN_WHY.get(request.query_params.get("why", "")),
+                  heading=_next_heading(request, con, nxt))
 
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request, con: sqlite3.Connection = Depends(db_dep)):
     return _login_render(request, con, None)
+
+
+def _after_login(con: sqlite3.Connection, row: sqlite3.Row, nxt: str) -> str:
+    """Where a fresh full session lands. A forced password change wins over
+    everything; then the page the person was trying to reach; then My numbers
+    if any of theirs are missing; else the board."""
+    if row["must_change_password"]:
+        return "/account"
+    nxt = _safe_next(nxt)
+    if nxt:
+        return nxt
+    return "/checkin" if _numbers_missing(con, row) else "/"
+
+
+def _numbers_missing(con: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """DRIs with numbers still missing for the due week. Not suppressed in
+    screenshot mode: that mode changes only what the Board and TV show, and
+    My numbers always reads and writes the real DB."""
+    return (row["role"] != "viewer"
+            and bool(entry_ops.missing_due_metrics(con, row["id"],
+                                                   datetime.now(timezone.utc))))
 
 
 # Simple in-memory login throttle: 5 failures per identity per 15 minutes.
@@ -429,11 +631,11 @@ def _clear_throttle(email: str) -> None:
 
 @app.post("/login")
 def login(request: Request, email: str = Form(...), password: str = Form(...),
-          con: sqlite3.Connection = Depends(db_dep)):
+          next: str = Form(""), con: sqlite3.Connection = Depends(db_dep)):
     key = f"{(request.client.host if request.client else '?')}:{email.strip().lower()}"
     if _throttled(key):
         return _login_render(request, con,
-                             "Too many attempts. Wait 15 minutes and try again.")
+                             "Too many attempts. Wait 15 minutes and try again.", next)
     row = con.execute("SELECT * FROM users WHERE email = ? AND is_active = 1",
                       (email.strip(),)).fetchone()
     # No such account still pays for one argon2 verify, so the response time
@@ -442,19 +644,10 @@ def login(request: Request, email: str = Form(...), password: str = Form(...),
                          else _DUMMY_PASSWORD_HASH)
     if row is None or not ok:
         _record_failure(key)
-        return _login_render(request, con, "Wrong email or password.")
+        return _login_render(request, con, "Wrong email or password.", next)
     _login_failures.pop(key, None)
     token = create_session(con, row["id"])
-    dest = "/account" if row["must_change_password"] else "/"
-    # DRIs with numbers still missing land straight on the check-in page.
-    # Suppressed in demo mode: /checkin would show demo data, and steering
-    # someone there to "fix" real numbers would be a lie.
-    if (dest == "/" and row["role"] != "viewer"
-            and dbm.get_setting(con, "display_demo_data", "0") != "1"
-            and entry_ops.missing_due_metrics(con, row["id"],
-                                              datetime.now(timezone.utc))):
-        dest = "/checkin"
-    resp = RedirectResponse(dest, status_code=303)
+    resp = RedirectResponse(_after_login(con, row, next), status_code=303)
     resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
                     max_age=30 * 86400, secure=request.url.scheme == "https")
     return resp
@@ -618,8 +811,12 @@ def reset_submit(request: Request, new: str = Form(...),
     who = con.execute("SELECT email FROM users WHERE id = ?", (uid,)).fetchone()
     if who is not None:
         _clear_throttle(who["email"])
-    # Signed in on the new password, after every other session was dropped.
-    resp = RedirectResponse("/", status_code=303)
+    # Signed in on the new password, after every other session was dropped,
+    # and straight on to My numbers if any are missing (same rule as login).
+    row = con.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    resp = RedirectResponse("/checkin" if _numbers_missing(con, row) else "/",
+                            status_code=303)
+    _flash_after_redirect(resp, request, "pw")
     resp.delete_cookie(RESET_COOKIE, path="/reset")
     resp.set_cookie(SESSION_COOKIE, create_session(con, uid), httponly=True,
                     samesite="lax", max_age=30 * 86400,
@@ -659,13 +856,14 @@ def passkey_login_begin(request: Request,
 
 @app.post("/login/passkey/finish")
 @_passkey_json
-def passkey_login_finish(request: Request, body: dict = Body(...),
+def passkey_login_finish(request: Request, body: dict = Body(...), next: str = "",
                          con: sqlite3.Connection = Depends(db_dep)):
+    # next= rides the query string, not the body: the body is the WebAuthn
+    # assertion and passkeys.finish_login reads it whole.
     uid = passkeys.finish_login(con, request, body)
     token = create_session(con, uid)
     row = con.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
-    resp = JSONResponse({"ok": True,
-                         "next": "/account" if row["must_change_password"] else "/"})
+    resp = JSONResponse({"ok": True, "next": _after_login(con, row, next)})
     resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
                     max_age=30 * 86400, secure=request.url.scheme == "https")
     return resp
@@ -696,16 +894,93 @@ def passkey_delete(pk: int, user=Depends(require_self),
     return RedirectResponse("/account", status_code=303)
 
 
+# When the reminders go out, in words. Must match the nudge CronTriggers in
+# lifespan (Monday 16:00, Tuesday 09:00 business time) and the presets in
+# alerts._NUDGE_KINDS_BY_PRESET.
+NUDGE_WHEN = {
+    "mon_tue": "Monday 4:00 PM. Again Tuesday 9:00 AM if any are still missing.",
+    "mon": "Monday 4:00 PM",
+    "tue": "Tuesday 9:00 AM",
+}
+PAUSE_MAX_DAYS = 366
+
+
+def _business_today() -> date:
+    return datetime.now(wk.BUSINESS_TZ).date()
+
+
+def _next_monday(d: date) -> date:
+    return d + timedelta(days=7 - d.weekday())
+
+
+def _reminders(con: sqlite3.Connection, user: sqlite3.Row) -> dict:
+    """The "My reminders" card: where and when nudges reach this person, and
+    whether they are paused. Read-only except the pause - the channel itself
+    is an admin setting (Admin > People), because it carries the address a
+    sign-in link is sent to."""
+    today = _business_today()
+    on = (dbm.get_setting(con, "nudges_enabled", "0") == "1"
+          and dbm.get_setting(con, "alerts_enabled", "0") == "1")
+    preset = dbm.get_setting(con, "nudge_preset", "mon_tue") or "mon_tue"
+    paused = features.reminders_paused(user, today)
+    return {
+        "where": channels.LABELS.get(channels.user_channel(user), "Slack"),
+        "reachable": channels.ready(con, user),
+        "when": NUDGE_WHEN.get(preset, NUDGE_WHEN["mon_tue"]) if on else None,
+        "paused_until": (date.fromisoformat(user["reminders_paused_until"])
+                         if paused else None),
+        "week_until": _next_monday(today),
+        "min_date": (today + timedelta(days=1)).isoformat(),
+        "max_date": (today + timedelta(days=PAUSE_MAX_DAYS)).isoformat(),
+    }
+
+
 def _account_render(request: Request, con: sqlite3.Connection, user, **ctx):
-    return render(request, "account.html", user=user, active="",
-                  min_len=PASSWORD_MIN,
-                  keys=passkeys.credentials_for(con, user["id"]), **ctx)
+    limited = is_limited(request)
+    return render(request, "account.html", user=user, active="account",
+                  min_len=PASSWORD_MIN, limited=limited,
+                  rem=_reminders(con, user),
+                  keys=[] if limited else passkeys.credentials_for(con, user["id"]),
+                  **ctx)
 
 
 @app.get("/account", response_class=HTMLResponse)
-def account_page(request: Request, user=Depends(require_viewer),
+def account_page(request: Request, pick: str = "", user=Depends(require_viewer),
                  con: sqlite3.Connection = Depends(db_dep)):
-    return _account_render(request, con, user)
+    """Open to a Slack-link (limited) session too, for the reminder pause.
+    Password and passkeys stay behind require_self, which refuses it.
+    ?pick=date opens the "until a date" picker without any JavaScript."""
+    return _account_render(request, con, user, pick_date=pick == "date")
+
+
+@app.post("/account/reminders", response_class=HTMLResponse)
+def pause_reminders(request: Request, pause: str = Form(...), until: str = Form(""),
+                    user=Depends(require_viewer),
+                    con: sqlite3.Connection = Depends(db_dep)):
+    """I'm out: pause my nudges and red DMs until a date (they resume ON it).
+    Allowed from a Slack-link session (auth.link_scope_allows) - the person
+    who got the nudge is the one who is away - but only for yourself: never
+    under view-as, where `user` is somebody else."""
+    if getattr(request.state, "impersonator", None) is not None:
+        raise HTTPException(403, "Exit view-as to change your own reminders")
+    today = _business_today()
+    if pause == "week":
+        resume: Optional[date] = _next_monday(today)
+    elif pause == "date":
+        try:
+            resume = date.fromisoformat(until)
+        except ValueError:
+            resume = None
+        if resume is None or not (today < resume <= today + timedelta(days=PAUSE_MAX_DAYS)):
+            return _account_render(request, con, user, flash_kind="err", pick_date=True,
+                                   flash="Pick a day after today, up to a year out.")
+    elif pause == "off":
+        resume = None
+    else:
+        raise HTTPException(422, "Unknown choice")
+    con.execute("UPDATE users SET reminders_paused_until = ? WHERE id = ?",
+                (resume.isoformat() if resume else None, user["id"]))
+    return RedirectResponse("/account", status_code=303)
 
 
 @app.post("/account/password")
@@ -715,11 +990,11 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
     # require_self: a password is a credential, so view-as must not set one
     # for the account being viewed.
     if not verify_password(current, user["password_hash"]):
-        return _account_render(request, con, user,
+        return _account_render(request, con, user, pw_open=True,
                                flash="Current password is wrong.", flash_kind="err")
     if len(new) < PASSWORD_MIN:
         return _account_render(
-            request, con, user, flash_kind="err",
+            request, con, user, flash_kind="err", pw_open=True,
             flash=f"New password must be {PASSWORD_MIN}+ characters.")
     con.execute("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
                 (hash_password(new), user["id"]))
@@ -727,25 +1002,69 @@ def change_password(request: Request, current: str = Form(...), new: str = Form(
     # every OTHER session, keep this one.
     con.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
                 (user["id"], session_hash(request) or ""))
-    return RedirectResponse("/", status_code=303)
+    resp = RedirectResponse("/checkin" if _numbers_missing(con, user) else "/",
+                            status_code=303)
+    return _flash_after_redirect(resp, request, "pw")
 
 
 # ---------------------------------------------------------------- scorecard
+def _out_ids(con: sqlite3.Connection, now: datetime) -> frozenset:
+    """Owners who paused their reminders (they show as "Out" on the board).
+    Read from the connection the board itself reads, so the ids match its
+    rows in screenshot mode too."""
+    today = now.astimezone(wk.BUSINESS_TZ).date()
+    return frozenset(u["id"] for u in con.execute("SELECT * FROM users")
+                     if features.reminders_paused(u, today))
+
+
+def _board_ctx(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
+               real: sqlite3.Connection, now: datetime) -> dict:
+    """Who is looking, and what they may change - shared by the page and by
+    every row a save re-renders, so the two can never disagree."""
+    can_edit = user["role"] in ("editor", "admin")
+    limited = is_limited(request)
+    note = ""
+    if not can_edit:
+        note = "You can look, not change."
+    elif limited:
+        note = "You’re signed in from Slack. You can change your own numbers."
+    return {"can_edit": can_edit, "limited": limited, "note": note,
+            "actor_id": _data_actor_id(con, user),
+            "out_ids": _out_ids(con, now),
+            "oto_on": features.oto_enabled(real)}
+
+
+def _needs(vm: gridm.GridVM, b: dict) -> list:
+    return gridm.build_needs(vm, b["actor_id"], oto_on=b["oto_on"],
+                             can_edit=b["can_edit"], out_ids=b["out_ids"])
+
+
 @app.get("/", response_class=HTMLResponse)
 def grid_page(request: Request, user=Depends(require_viewer),
               con: sqlite3.Connection = Depends(data_db_dep),
               real: sqlite3.Connection = Depends(db_dep)):
-    vm = gridm.build_grid(con, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    vm = gridm.build_grid(con, now)
+    b = _board_ctx(request, con, user, real, now)
+    shot = features.screenshot_mode_on(real, now)
     return render(request, "grid.html", user=user, vm=vm, active="grid",
-                  actions=gridm.build_actions(con, vm),
-                  actor_id=_data_actor_id(con, user),
-                  can_edit=user["role"] in ("editor", "admin"),
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1",
-                  display_token=dbm.get_setting(real, "display_token"))
+                  lede=gridm.build_lede(vm, b["oto_on"]), needs=_needs(vm, b),
+                  can_add=(user["role"] == "admin" and not shot
+                           and not getattr(request.state, "impersonator", None)
+                           and not b["limited"]),
+                  display_token=dbm.get_setting(real, "display_token"), **b)
+
+
+def require_ceo_viewer(user=Depends(require_viewer),
+                       real: sqlite3.Connection = Depends(db_dep)):
+    """/ceo is for admins and whoever features.can_see_ceo lets in."""
+    if not features.can_see_ceo(real, user):
+        raise HTTPException(404)
+    return user
 
 
 @app.get("/ceo", response_class=HTMLResponse)
-def ceo_page(request: Request, rpe: str = "month", user=Depends(require_viewer),
+def ceo_page(request: Request, rpe: str = "month", user=Depends(require_ceo_viewer),
              con: sqlite3.Connection = Depends(data_db_dep),
              real: sqlite3.Connection = Depends(db_dep)):
     """The seven CEO numbers as a page of their own, for everyone who can see
@@ -755,15 +1074,19 @@ def ceo_page(request: Request, rpe: str = "month", user=Depends(require_viewer),
     employee annualized; it is a link, not a setting, so it can be shared."""
     now = datetime.now(timezone.utc)
     vm = gridm.build_grid(con, now)
-    rows = gridm.ceo_rows(con, now, gridm._board_rows(con, vm))
-    ceo = gridm.build_ceo(con, rows)
+    ceo, rows = gridm.ceo_for(con, now, gridm._board_rows(con, vm))
+    # The week each tile SHOWS, so its pencil opens that week and not the
+    # quick editor's default: a tile reading this week's number must not open
+    # last week's.
+    shown_week = {t.slot: (vm.current_week if t.row and t.row.week_note == "this week"
+                           else vm.last_closed).isoformat()
+                  for t in ceo.tiles.values()}
     return render(request, "ceo.html", user=user, vm=vm, active="ceo",
                   ceo=ceo, breakdowns=gridm.build_breakdowns(con, ceo, rows, now),
                   rpe=gridm.build_rpe(con, ceo, now, annual=(rpe == "year")),
-                  breakdown_slots=ceom.BREAKDOWN_SLOTS,
+                  breakdown_slots=ceom.BREAKDOWN_SLOTS, shown_week=shown_week,
                   can_edit=user["role"] in ("editor", "admin"),
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1",
-                  on_tv="ceo" in _enabled_views(real),
+                  demo_on=features.screenshot_mode_on(real, now),
                   display_token=dbm.get_setting(real, "display_token"))
 
 
@@ -791,7 +1114,8 @@ def ceo_total_from_breakdown(slot: str, request: Request, week: str = Form(...),
     actor = _data_actor_id(con, _real_actor(request, user))
     dbm.upsert_entry(con, parent_id, w, value_numeric=sum(vals),
                      source="manual", user_id=actor)
-    return RedirectResponse(f"/ceo#bd-{slot}", status_code=303)
+    return set_flash(RedirectResponse(f"/ceo#bd-{slot}", status_code=303),
+                     _saved_line(con, _metric_or_404(con, parent_id), w))
 
 
 def _metric_or_404(con: sqlite3.Connection, metric_id: int) -> sqlite3.Row:
@@ -802,15 +1126,16 @@ def _metric_or_404(con: sqlite3.Connection, metric_id: int) -> sqlite3.Row:
 
 
 def _render_row(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
-                metric_id: int) -> HTMLResponse:
+                metric_id: int, *, real: sqlite3.Connection,
+                saved_week: Optional[date] = None) -> HTMLResponse:
     """Everything one saved number changes, in one out-of-band response.
 
-    The ROW, not the cell: a number moves the state dot, the month subtotal,
-    Actual, the sparkline and whether a 1-3-1 is due, all of which are sibling
-    cells of the same <tr>. And the lede with it - "0 of 5 on target" and an
-    "Act on this" card offering to file a 1-3-1 are the rows added up, so
-    leaving them behind puts a sentence on screen that the green row directly
-    under it contradicts.
+    The ROW, not the cell: a number moves the last-week chip, the month total,
+    the trend and the streak badge, all sibling cells of the same <tr>. And
+    the lede with it - "0 of 5 on goal" and a "Needs you" card asking for the
+    number just added are the rows added up, so leaving them behind puts a
+    sentence on screen that the row directly under it contradicts. Then a
+    toast saying what was saved, and the My numbers badge.
 
     The SHAPE is load-bearing and easy to break. htmx picks its fragment parser
     from the response's first tag (makeFragment): lead with <tr> and it wraps
@@ -819,53 +1144,64 @@ def _render_row(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
     div comes first, which selects the generic parser, and the row travels
     inside its own <table> so it survives that parser in turn. Every piece is
     hx-swap-oob (htmx's OOB scan is a deep querySelectorAll, so nesting is
-    fine) and the callers swap "none", because the leftover empty <table>
-    shell is not something any target wants."""
-    vm = gridm.build_grid(con, datetime.now(timezone.utc))
-    row = next((r for s in vm.sections for r in s.rows if r.metric_id == metric_id), None)
+    fine), and what is left for the form's own target (#quickedit) is
+    nothing at all."""
+    now = datetime.now(timezone.utc)
+    vm = gridm.build_grid(con, now)
+    section, row = next(((s, r) for s in vm.sections for r in s.rows
+                         if r.metric_id == metric_id), (None, None))
     if row is None:
         raise HTTPException(404)
+    b = _board_ctx(request, con, user, real, now)
+    saved = ""
+    if saved_week is not None:
+        cell = next((c for c in row.cells if c.week == saved_week), None)
+        if cell is not None:
+            shown = cell.display
+            if row.metric_type == "status":
+                shown = {"G": "Green", "Y": "Yellow", "R": "Red"}.get(cell.raw, shown)
+            day = gridm.short_date(saved_week)
+            saved = (f"Saved: {row.name}, {day} = {shown}" if shown
+                     else f"Cleared: {row.name}, {day}")
+    missing = None
+    if user["role"] != "viewer":
+        # The badge counts the REAL db, as every page load does.
+        missing = len(entry_ops.missing_due_metrics(real, user["id"], now))
     html = templates.env.from_string(
-        '{% from "_grid_table.html" import metric_row %}'
-        '{% from "_lede.html" import lede %}'
-        '<div id="board-lede" hx-swap-oob="true">{{ lede(vm, actions) }}</div>'
+        '{% from "_grid_table.html" import metric_row, show_sum %}'
+        '{% from "_lede.html" import lede_block %}'
+        '{% from "_nav_badge.html" import mynumbers_badge %}'
+        '{% from "_icons.html" import icon %}'
+        '<div id="board-lede" hx-swap-oob="true">{{ lede_block(lede, needs, b.oto_on, b.note) }}</div>'
         '<div id="quickedit" hx-swap-oob="innerHTML"></div>'
-        '<table hidden><tbody>{{ metric_row(vm, row, true, actor_id, true) }}'
+        '{% if saved %}<div id="toast" class="toast-mount" role="status" aria-live="polite"'
+        ' hx-swap-oob="true"><div class="toast">{{ icon("ok") }}<span>{{ saved }}</span>'
+        '</div></div>{% endif %}'
+        '{% if missing is not none %}{{ mynumbers_badge(missing, true) }}{% endif %}'
+        '<table hidden><tbody>'
+        '{{ metric_row(vm, row, b, show_sum=(show_sum(section) == "1"),'
+        ' oob=true, saved=(saved != "")) }}'
         '</tbody></table>'
-    ).render(vm=vm, row=row, actor_id=_data_actor_id(con, user),
-             actions=gridm.build_actions(con, vm))
+    ).render(vm=vm, row=row, section=section, b=b, saved=saved, missing=missing,
+             lede=gridm.build_lede(vm, b["oto_on"]), needs=_needs(vm, b))
     return HTMLResponse(html)
 
 
-@app.get("/cell/{metric_id}/{week}/edit", response_class=HTMLResponse)
-def cell_edit_form(metric_id: int, week: str, request: Request,
-                   user=Depends(require_editor),
-                   con: sqlite3.Connection = Depends(data_db_dep)):
-    m = _metric_or_404(con, metric_id)
-    w = wk.parse_week(week)
-    e = con.execute("SELECT * FROM entries WHERE metric_id=? AND week_start=?",
-                    (metric_id, week)).fetchone()
-    current = None
-    if e:
-        current = e["value_status"] if m["metric_type"] == "status" else e["value_numeric"]
-    return render(request, "_cell_form.html", metric=m, week=week, current=current)
-
-
-@app.post("/cell/{metric_id}/{week}", response_class=HTMLResponse)
-def cell_save(metric_id: int, week: str, request: Request, value: str = Form(...),
-              user=Depends(require_editor),
-              con: sqlite3.Connection = Depends(data_db_dep)):
-    m = _metric_or_404(con, metric_id)
-    w = wk.parse_week(week)
-    if w > wk.current_week(datetime.now(timezone.utc)):
-        raise HTTPException(422, "Future week")
-    actor = _data_actor_id(con, _real_actor(request, user))
-    try:
-        entry_ops.save_value(con, m, w, value, source="manual", user_id=actor)
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    con.commit()
-    return _render_row(request, con, user, metric_id)
+# ------------------------------------- own-metric writes for Slack-link sessions
+def require_editor_own_metric(metric_id: int, request: Request,
+                              user=Depends(require_editor),
+                              con: sqlite3.Connection = Depends(data_db_dep)):
+    """require_editor, plus: a Slack-link (limited) session may only touch a
+    metric it OWNS. auth.link_scope_allows lets the path through; ownership
+    needs the metric row, so it is checked here, as a dependency, so a route
+    cannot forget it. A full session is unchanged. Same DRI rule as
+    _link_session_owns on the 1-3-1 routes."""
+    if is_limited(request):
+        m = con.execute("SELECT dri_user_id FROM metrics WHERE id = ?",
+                        (metric_id,)).fetchone()
+        if m is None or m["dri_user_id"] != _data_actor_id(con, user):
+            raise full_login_required(request)
+    return user
 
 
 # ------------------------------------------------- quick edit (board pencil)
@@ -879,62 +1215,102 @@ QUICK_STEP = 1
 QUICK_ORIGINS = ("ceo",)
 
 
+def _quick_quarters(con: sqlite3.Connection, now: datetime) -> list[tuple[int, int]]:
+    """Every quarter the board shows a week of, plus last week's and this
+    week's. A cell click names its week, and a week the dialog cannot offer
+    would silently fall back to a different one - so the dialog must reach
+    every column the board draws, not just the current quarter."""
+    weeks = list(gridm.board_weeks(con, now))
+    weeks += [wk.last_closed_week(now), wk.current_week(now)]
+    out: list[tuple[int, int]] = []
+    for w in sorted(weeks):
+        q = wk.quarter_of(w)
+        if q not in out:
+            out.append(q)
+    return out
+
+
 def _quick_points(con: sqlite3.Connection, metric_id: int, now: datetime):
-    """(metric VM, the weeks its quick editor can write - newest first).
+    """(metric VM, every scored point by week, the weeks its quick editor can
+    write - newest first).
 
     build_metric is reused rather than re-queried: it already scores a metric
     week by week WITH the target each week was judged against, so the dialog
     and /m/{id} cannot disagree about what a week was worth. Its default
-    quarter is the DUE week's, which is what guarantees the due week is on
-    offer. In the first week of a new quarter the CURRENT week falls in the
-    next one, so that quarter is fetched too - otherwise the one week most
-    likely to be edited from a phone would be the one the pencil could not
-    reach."""
+    quarter is last week's; every other quarter the board window touches is
+    fetched too (_quick_quarters), so any cell the board shows can be opened
+    - including the current week in the first days of a new quarter."""
     mvm = gridm.build_metric(con, metric_id, now)
     if mvm is None:
         raise HTTPException(404)
-    points = list(mvm.points)
-    cur_q = wk.quarter_of(wk.current_week(now))
-    if cur_q != (mvm.year, mvm.quarter):
-        nxt = gridm.build_metric(con, metric_id, now, year=cur_q[0], quarter=cur_q[1])
-        if nxt is not None:
-            points += nxt.points
-    points = [p for p in points if p.editable]
-    points.reverse()
-    return mvm, points
+    by_week = {p.week: p for p in mvm.points}
+    for y, q in _quick_quarters(con, now):
+        if (y, q) == (mvm.year, mvm.quarter):
+            continue
+        other = gridm.build_metric(con, metric_id, now, year=y, quarter=q)
+        if other is not None:
+            by_week.update({p.week: p for p in other.points})
+    points = sorted((p for p in by_week.values() if p.editable),
+                    key=lambda p: p.week, reverse=True)
+    return mvm, by_week, points
 
 
-def _quick_render(request: Request, con: sqlite3.Connection, metric_id: int,
-                  week: str, *, err: Optional[str] = None,
+def _point_word(m, p) -> str:
+    if p is None or p.raw is None:
+        return ""
+    if m.metric_type == "status":
+        return {"G": "Green", "Y": "Yellow", "R": "Red"}.get(p.raw, p.display)
+    return p.display
+
+
+def _quick_render(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
+                  metric_id: int, week: str, *, err: Optional[str] = None,
                   value: Optional[str] = None, origin: str = "") -> HTMLResponse:
     now = datetime.now(timezone.utc)
-    mvm, points = _quick_points(con, metric_id, now)
+    mvm, by_week, points = _quick_points(con, metric_id, now)
     if not points:
         raise HTTPException(422, "This metric has no week to enter yet")
     sel = next((p for p in points if p.week == mvm.last_closed), points[0])
     if week:
         sel = next((p for p in points if p.week.isoformat() == week), sel)
+    # "Week before 7": the number typed last time is what makes this one
+    # easy to type. It may sit in the quarter before the window.
+    prev_week = sel.week - timedelta(days=7)
+    prev = by_week.get(prev_week)
+    if prev is None:
+        y, q = wk.quarter_of(prev_week)
+        older = gridm.build_metric(con, metric_id, now, year=y, quarter=q)
+        if older is not None:
+            prev = next((p for p in older.points if p.week == prev_week), None)
+    goal = sel.target_display if sel.target_display != "-" else ""
+    if mvm.metric_type == "status" and goal in ("", "G"):
+        goal = "Green"
     last = con.execute(
         "SELECT source FROM entry_audit WHERE metric_id = ? ORDER BY id DESC LIMIT 1",
         (metric_id,)).fetchone()
     return render(request, "_quick_edit.html", m=mvm, sel=sel, points=points,
                   err=err, value=value, step=QUICK_STEP, origin=origin,
+                  prev=prev if prev is not None and prev.raw is not None else None,
+                  prev_display=_point_word(mvm, prev), goal_display=goal,
+                  mine=(mvm.dri_user_id is not None
+                        and mvm.dri_user_id == _data_actor_id(con, user)),
                   api_written=bool(last and last["source"] == "api"))
 
 
 @app.get("/quick/{metric_id}", response_class=HTMLResponse)
 def quick_edit_form(metric_id: int, request: Request, week: str = "",
-                    origin: str = "", user=Depends(require_editor),
+                    origin: str = "", user=Depends(require_editor_own_metric),
                     con: sqlite3.Connection = Depends(data_db_dep)):
-    return _quick_render(request, con, metric_id, week,
+    return _quick_render(request, con, user, metric_id, week,
                          origin=origin if origin in QUICK_ORIGINS else "")
 
 
 @app.post("/quick/{metric_id}/{week}", response_class=HTMLResponse)
 def quick_edit_save(metric_id: int, week: str, request: Request,
                     value: str = Form(""), origin: str = Form(""),
-                    user=Depends(require_editor),
-                    con: sqlite3.Connection = Depends(data_db_dep)):
+                    user=Depends(require_editor_own_metric),
+                    con: sqlite3.Connection = Depends(data_db_dep),
+                    real: sqlite3.Connection = Depends(db_dep)):
     """Save and swap the row behind the dialog out of band.
 
     A bad number re-renders the DIALOG with the message rather than returning
@@ -949,26 +1325,87 @@ def quick_edit_save(metric_id: int, week: str, request: Request,
         entry_ops.save_value(con, m, w, value, source="manual", user_id=actor)
     except ValueError as e:
         origin = origin if origin in QUICK_ORIGINS else ""
-        return _quick_render(request, con, metric_id, week, err=str(e), value=value,
-                             origin=origin)
+        return _quick_render(request, con, user, metric_id, week, err=str(e),
+                             value=value, origin=origin)
     con.commit()
     if origin in QUICK_ORIGINS:
         # Not the board: there is no row to swap, and a CEO metric may sit in
         # a hidden section _render_row cannot find. One number moves a ring,
-        # a ratio, the margin and the bars, so the page simply reloads.
-        return HTMLResponse("", headers={"HX-Refresh": "true"})
+        # a ratio, the margin and the bars, so the page simply reloads - and
+        # the reload says what was saved (HX-Refresh drops any state, so the
+        # message rides a one-shot cookie).
+        resp = HTMLResponse("", headers={"HX-Refresh": "true"})
+        return set_flash(resp, _saved_line(con, m, w))
     # Empty body for #quickedit (the dialog goes away) plus the refreshed row,
-    # which lands by id wherever it is on the board.
-    return _render_row(request, con, user, metric_id)
+    # the lede, a toast and the badge, which land by id.
+    return _render_row(request, con, user, metric_id, real=real, saved_week=w)
+
+
+def _saved_line(con: sqlite3.Connection, m: sqlite3.Row, w: date) -> str:
+    """"Saved: Revenue $64,000 for week of Dec 7" - read back from the entry,
+    so it states what was stored, not what was typed."""
+    e = con.execute("SELECT value_numeric, value_status FROM entries "
+                    "WHERE metric_id = ? AND week_start = ?",
+                    (m["id"], w.isoformat())).fetchone()
+    if e is None:
+        return f"Cleared: {m['name']} for week of {w.strftime('%b %-d')}"
+    raw = e["value_status"] if m["metric_type"] == "status" else e["value_numeric"]
+    return (f"Saved: {m['name']} {gridm.fmt_value(m['metric_type'], m['unit'], raw)} "
+            f"for week of {w.strftime('%b %-d')}")
 
 
 # ---------------------------------------------------------------- my numbers
+# My numbers and catch-up read and write the REAL db, always: db_dep, never
+# data_db_dep. Screenshot mode changes what the Board and the TV SHOW. A
+# number typed here is a real number, and the Slack nudge keeps asking for
+# the real one, so saving it into the throwaway copy was a write that
+# vanished at midnight while the person believed they were done.
+
+_STATE_WORD = {"G": "Green", "Y": "Yellow", "R": "Red"}
+
+
+def _say_value(row, cell) -> str:
+    """A cell's value in words a person reads: Green, not G."""
+    if row.metric_type == "status":
+        return _STATE_WORD.get(cell.raw, "")
+    return cell.display
+
+
+def _ck_context(row, sel, prev, label: str) -> list[str]:
+    """The small line under a name: 'Week before 7 · Goal 6', as its parts
+    (each is kept whole when the line wraps). The number they
+    gave last time is the context that makes this one quick to type, and for
+    a point-in-time metric (MRR) it is usually the answer. The goal is the
+    SELECTED week's own target (Cell.target), never the current week's."""
+    parts = []
+    if prev is not None and prev.state != "na":
+        if prev.raw is not None:
+            parts.append(f"{label} {_say_value(row, prev)}")
+        elif prev.state == "stale":
+            parts.append(f"{label}: late")
+        elif prev.state == "pending":
+            parts.append(f"{label}: not in yet")
+    if (sel is not None and sel.target is not None
+            and row.metric_type == "numeric"):
+        parts.append("Goal " + gridm.fmt_value(row.metric_type, row.unit, sel.target))
+    return parts
+
+
+def _ck_error(metric: sqlite3.Row) -> str:
+    """What a bad value says. entry_ops' own message ("Not a number: '12
+    posts'") is for the API; a person needs to be told what to type."""
+    if metric["metric_type"] == "status":
+        return "Pick Green, Yellow or Red"
+    if metric["metric_type"] == "binary":
+        return "Pick Yes or No"
+    return "Type just the number, like 12"
+
+
 def _checkin_items(con: sqlite3.Connection, uid: Optional[int], now: datetime,
                    sel_week: Optional[date] = None):
-    """The (effective) user's owned metrics as check-in rows, focused on ONE
-    week: `sel` is the cell being entered, `prev` the week before it (the
-    number they typed last time, which is the context that makes a number
-    enterable), and `earlier` the remaining editable weeks, for catch-up.
+    """The user's owned metrics as check-in rows, focused on ONE week: `sel`
+    is the cell being entered, `prev` the week before it, and `earlier` the
+    remaining editable weeks, for catch-up.
 
     The page is week-major because the job is: Monday's task is "last week, all
     of them", not "this metric, all its weeks". Selecting the current week
@@ -980,8 +1417,10 @@ def _checkin_items(con: sqlite3.Connection, uid: Optional[int], now: datetime,
     reshuffles itself every week is one nobody learns the shape of; emphasis is
     carried by state, not position. Every save is audited like any other write."""
     vm = gridm.build_grid(con, now)
-    sel_week = sel_week or vm.last_closed
+    due = vm.last_closed
+    sel_week = sel_week or due
     prev_week = sel_week - timedelta(days=7)
+    label = "Last week" if sel_week == vm.current_week else "Week before"
     items = []
     for s in vm.sections:
         for r in s.rows:
@@ -989,14 +1428,18 @@ def _checkin_items(con: sqlite3.Connection, uid: Optional[int], now: datetime,
                 continue
             by_week = {c.week: c for c in r.cells}
             sel = by_week.get(sel_week)
+            prev = by_week.get(prev_week)
+            due_cell = by_week.get(due)
             earlier = [c for c in r.cells
-                       if c.week < vm.last_closed and c.week != sel_week
-                       and c.editable]
+                       if c.week < due and c.week != sel_week and c.editable]
             earlier.reverse()
             items.append({
                 "row": r, "section": s.name,
-                "sel": sel, "prev": by_week.get(prev_week),
+                "sel": sel, "prev": prev,
+                "context": _ck_context(r, sel, prev, label),
                 "missing": bool(sel and sel.raw is None and sel.editable),
+                "due_missing": bool(due_cell and due_cell.editable
+                                    and due_cell.raw is None),
                 "earlier": earlier,
                 "earlier_missing": sum(1 for c in earlier if c.raw is None),
             })
@@ -1017,36 +1460,66 @@ def _checkin_progress(items) -> dict:
     """Counts for the header: how much of the selected week's job is done, and
     how much history is still open. `total` counts only cells that can actually
     be entered, so a metric that started mid-quarter - or was archived - never
-    leaves the week permanently unfinishable."""
+    leaves the week permanently unfinishable. `due_missing` is the DUE week's
+    count whichever tab is open: the early tab points back at it."""
     live = [i for i in items if i["sel"] and i["sel"].editable]
     return {
         "total": len(live),
         "entered": sum(1 for i in live if i["sel"].raw is not None),
         "missing": sum(1 for i in live if i["sel"].raw is None),
         "gaps": sum(i["earlier_missing"] for i in items),
+        "due_missing": sum(1 for i in items if i["due_missing"]),
     }
+
+
+def _checkin_ctx(vm, items, sel_week: date) -> dict:
+    """What the page header, the links under the list and every save's
+    out-of-band swaps are drawn from - one place, so the page and a save
+    cannot disagree about whether you are done."""
+    prog = _checkin_progress(items)
+    is_early = sel_week == vm.current_week
+    return {"vm": vm, "prog": prog, "sel_week": sel_week, "is_early": is_early,
+            "due_week": vm.last_closed,
+            "due_done": prog["due_missing"] == 0,
+            # The done moment: the due week, every number in. Never on the
+            # early tab - a week that is not over yet is not finished.
+            "done": (not is_early and prog["total"] > 0
+                     and prog["entered"] == prog["total"])}
 
 
 @app.get("/checkin", response_class=HTMLResponse)
 def checkin_page(request: Request, t: str = "", saved: str = "", week: str = "",
-                 con: sqlite3.Connection = Depends(data_db_dep),
+                 next: str = "",
+                 con: sqlite3.Connection = Depends(db_dep),
                  real: sqlite3.Connection = Depends(db_dep)):
     """One focused page: enter your own numbers. Reached from the nav, the
-    post-login redirect, or a Slack magic link (?t=) that signs the DRI in."""
+    post-login redirect, or a Slack magic link (?t=) that signs the DRI in.
+    A link may carry next= (the red DM's /m/<id> or /131/...), where the
+    browser goes once signed in."""
     user = user_from_request(request, real)
+    if t:
+        dest = _link_next(next)
+        if user is not None:
+            # Already signed in: just go where the link points, and drop the
+            # token from the address bar.
+            return RedirectResponse(dest, status_code=303)
+        uid = consume_magic_link(real, t)
+        if uid is None:
+            # Expired, replaced or mistyped: say so, and keep the destination.
+            params = {"why": "expired"}
+            if dest != "/checkin":
+                params["next"] = dest
+            return RedirectResponse("/login?" + urlencode(params), status_code=303)
+        # LIMITED session (auth.CHECKIN_SCOPE): your own numbers, your own
+        # 1-3-1s, read the board - for 12 hours. Never the owner's full role:
+        # an admin's nudge must not be an admin session.
+        token = create_session(real, uid, scope=CHECKIN_SCOPE)
+        resp = RedirectResponse(dest, status_code=303)  # clean URL
+        resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
+                        max_age=int(session_ttl(CHECKIN_SCOPE).total_seconds()),
+                        secure=request.url.scheme == "https")
+        return resp
     if user is None:
-        if t:
-            uid = consume_magic_link(real, t)
-            if uid is not None:
-                # LIMITED session (auth.CHECKIN_SCOPE): enter numbers, file
-                # your 1-3-1s, read the board - for 12 hours. Never the owner's
-                # full role: an admin's nudge must not be an admin session.
-                token = create_session(real, uid, scope=CHECKIN_SCOPE)
-                resp = RedirectResponse("/checkin", status_code=303)  # clean URL
-                resp.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax",
-                                max_age=int(session_ttl(CHECKIN_SCOPE).total_seconds()),
-                                secure=request.url.scheme == "https")
-                return resp
         return RedirectResponse("/login", status_code=303)
     if user["role"] == "viewer":
         raise HTTPException(403, "Viewers have no numbers to enter")
@@ -1056,67 +1529,118 @@ def checkin_page(request: Request, t: str = "", saved: str = "", week: str = "",
     # due week rather than 404ing a bookmarked link.
     cur = wk.current_week(now)
     sel = cur if week == cur.isoformat() else None
-    vm, items = _checkin_items(con, _data_actor_id(con, user), now, sel)
+    vm, items = _checkin_items(con, user["id"], now, sel)
+    ctx = _checkin_ctx(vm, items, sel or vm.last_closed)
     n = saved if saved.isdigit() else ""
-    return render(request, "checkin.html", user=user, vm=vm,
-                  groups=_checkin_groups(items), active="checkin",
-                  prog=_checkin_progress(items),
-                  sel_week=(sel or vm.last_closed), is_early=bool(sel),
-                  flash=(f"Caught up {n} number{'' if n == '1' else 's'}."
-                         if n else None),
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1")
+    # A finished week reads back as a list of answers with a Change button
+    # each, not as a form still waiting for input.
+    return render(request, "checkin.html", user=user, groups=_checkin_groups(items),
+                  active="checkin", summary=ctx["done"], **ctx,
+                  flash=(f"Added {n} number{'' if n == '1' else 's'}."
+                         if n else None))
 
 
 @app.post("/checkin/{metric_id}/{week}", response_class=HTMLResponse)
 def checkin_save(metric_id: int, week: str, request: Request, value: str = Form(""),
-                 user=Depends(require_editor),
-                 con: sqlite3.Connection = Depends(data_db_dep)):
+                 view: str = Form(""), user=Depends(require_editor),
+                 con: sqlite3.Connection = Depends(db_dep)):
+    """Save one number and answer with what it changed.
+
+    A bad value answers 200 with the row re-rendered around the TYPED text, a
+    red box and what to type instead, and nothing is saved - the quick
+    editor's rule: htmx does not swap a 4xx, so a 422 here was a box that
+    silently kept "12 posts" and saved nothing. `view=catchup` answers with
+    the catch-up page's row shape instead of the weekly one."""
     m = _metric_or_404(con, metric_id)
+    # Yours only. This is the route a Slack-link session writes through, and
+    # the save used to land BEFORE the ownership check found no row to show.
+    if m["dri_user_id"] != user["id"]:
+        raise HTTPException(403, "Not your metric")
     w = wk.parse_week(week)
     now = datetime.now(timezone.utc)
     if w > wk.current_week(now):
         raise HTTPException(422, "Future week")
-    actor = _data_actor_id(con, _real_actor(request, user))
+    err = None
     try:
-        entry_ops.save_value(con, m, w, value, source="manual", user_id=actor)
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    con.commit()
+        entry_ops.save_value(con, m, w, value, source="manual",
+                             user_id=_real_actor(request, user)["id"])
+    except ValueError:
+        err = _ck_error(m)
+    else:
+        con.commit()
     # Re-render for the week that was just written, so the swapped row and the
     # counter both describe the tab the person is actually looking at.
-    vm, items = _checkin_items(con, _data_actor_id(con, user), now, w)
+    vm, items = _checkin_items(con, user["id"], now, w)
     item = next((i for i in items if i["row"].metric_id == metric_id), None)
     if item is None:
         raise HTTPException(404)
-    # One row swaps, and the header counter with it (hx-swap-oob) - the count is
-    # the only thing on the page that a single save changes outside its own row,
-    # and it is the whole point of the progress bar.
+    typed = value if err else None
+    if view == "catchup":
+        html = templates.env.from_string(
+            '{% from "_checkin_row.html" import cu_row %}'
+            '{{ cu_row(item, item.sel, err=err, typed=typed) }}').render(
+            item=item, err=err, typed=typed)
+        return HTMLResponse(html)
+    if err:
+        html = templates.env.from_string(
+            '{% from "_checkin_row.html" import checkin_row %}'
+            '{{ checkin_row(item, err=err, typed=typed) }}').render(
+            item=item, err=err, typed=typed)
+        return HTMLResponse(html)
+    # One row swaps; the header (counter, tabs, or the "you're done" card),
+    # the links under the list and the nav badge ride along out of band. They
+    # are the only things outside the row that a single save changes.
+    ctx = _checkin_ctx(vm, items, w)
+    badge = len(entry_ops.missing_due_metrics(con, user["id"], now))
     html = templates.env.from_string(
-        '{% from "_checkin_row.html" import checkin_row, progress_oob %}'
-        '{{ checkin_row(item, vm) }}{{ progress_oob(prog) }}').render(
-        item=item, vm=vm, prog=_checkin_progress(items))
+        '{% from "_checkin_row.html" import checkin_row, ck_top, ck_links, nav_badge %}'
+        '{{ checkin_row(item) }}'
+        '<div id="ck-top" hx-swap-oob="innerHTML">{{ ck_top(ctx) }}</div>'
+        '<div id="ck-links" hx-swap-oob="innerHTML">{{ ck_links(ctx) }}</div>'
+        '{{ nav_badge(badge, oob=true) }}').render(item=item, ctx=ctx, badge=badge)
     return HTMLResponse(html)
 
 
+# Where a check-in link may send you once it has signed you in: My numbers,
+# a metric page, or a 1-3-1 - the pages a limited session can open. Anything
+# else falls back to /checkin rather than bouncing off the scope check.
+_LINK_NEXT = re.compile(r"^/(?:checkin(?:/[\w-]*)?|m/\d+|131/\d+/\d{4}-\d{2}-\d{2})$")
+
+
+def _link_next(target: str) -> str:
+    if target and _is_local_path(target) and _LINK_NEXT.match(target):
+        return target
+    return "/checkin"
+
+
 # ------------------------------------------------------- catch up on gaps
-@app.get("/checkin/catch-up", response_class=HTMLResponse)
-def checkin_catchup(request: Request, err: str = "", user=Depends(require_editor),
-                    con: sqlite3.Connection = Depends(data_db_dep),
-                    real: sqlite3.Connection = Depends(db_dep)):
-    """Backfill, in a room of its own. Weeks across, metrics down, every input
-    on screen at once and one save - the shape of the job. It is deliberately
-    NOT on /checkin: a gap from two months ago reopening the weekly page every
-    Monday is how the weekly page became unusable."""
+def _catchup_render(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
+                    *, typed: Optional[dict] = None, bad: frozenset = frozenset(),
+                    flash: Optional[str] = None) -> HTMLResponse:
     now = datetime.now(timezone.utc)
-    vm, items = _checkin_items(con, _data_actor_id(con, user), now)
+    vm, items = _checkin_items(con, user["id"], now)
     prog = _checkin_progress(items)          # counted before the filter below
     items = [i for i in items if i["earlier"]]
     weeks = sorted({c.week for i in items for c in i["earlier"]}, reverse=True)
     cells = {(i["row"].metric_id, c.week): c for i in items for c in i["earlier"]}
+    # The job, one box per row: only the weeks with nothing in them. Board
+    # order, newest week first within a metric. Every week stays reachable
+    # behind "Show all weeks", for a correction.
+    blanks = [(i, c) for i in items for c in i["earlier"] if c.raw is None]
     return render(request, "checkin_catchup.html", user=user, vm=vm,
                   active="checkin", items=items, weeks=weeks, cells=cells,
-                  prog=prog, flash=err or None, flash_kind="err",
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1")
+                  blanks=blanks, prog=prog, typed=typed or {}, bad=bad,
+                  open_all=bool(bad), flash=flash, flash_kind="err")
+
+
+@app.get("/checkin/catch-up", response_class=HTMLResponse)
+def checkin_catchup(request: Request, user=Depends(require_editor),
+                    con: sqlite3.Connection = Depends(db_dep)):
+    """Older weeks, in a room of their own: a list of just the empty boxes,
+    each saving on its own like /checkin. It is deliberately NOT on /checkin:
+    a gap from two months ago reopening the weekly page every Monday is how
+    the weekly page became unusable."""
+    return _catchup_render(request, con, user)
 
 
 async def raw_form(request: Request) -> dict:
@@ -1133,16 +1657,18 @@ async def raw_form(request: Request) -> dict:
 @app.post("/checkin/catch-up")
 def checkin_catchup_save(request: Request, user=Depends(require_editor),
                          form: dict = Depends(raw_form),
-                         con: sqlite3.Connection = Depends(data_db_dep)):
-    """Save every CHANGED cell of the matrix. Unchanged fields are skipped
-    rather than re-saved: a no-op write would still land in entry_audit, and an
-    audit trail padded with rows that changed nothing is one nobody reads."""
+                         con: sqlite3.Connection = Depends(db_dep)):
+    """The "Show all weeks" matrix: save every CHANGED cell. Unchanged fields
+    are skipped rather than re-saved: a no-op write would still land in
+    entry_audit, and an audit trail padded with rows that changed nothing is
+    one nobody reads. A bad box re-renders the page (200) with everything the
+    person typed still in it; the good boxes are saved."""
     now = datetime.now(timezone.utc)
-    actor = _data_actor_id(con, _real_actor(request, user))
+    actor = _real_actor(request, user)["id"]
     owned = {m["id"] for m in con.execute(
         "SELECT id FROM metrics WHERE dri_user_id = ? AND archived_at IS NULL",
-        (_data_actor_id(con, user),))}
-    saved, errors = 0, []
+        (user["id"],))}
+    saved, bad = 0, set()
     for key, value in form.items():
         if not key.startswith("v:"):
             continue
@@ -1161,13 +1687,15 @@ def checkin_catchup_save(request: Request, user=Depends(require_editor),
         try:
             entry_ops.save_value(con, m, w, value, source="manual", user_id=actor)
             saved += 1
-        except ValueError as e:
-            errors.append(f"{m['name']} {w:%b %-d}: {e}")
+        except ValueError:
+            bad.add(key)
     con.commit()
-    if errors:
-        return RedirectResponse(
-            "/checkin/catch-up?err=" + quote_plus("; ".join(errors[:3])),
-            status_code=303)
+    if bad:
+        n = len(bad)
+        return _catchup_render(
+            request, con, user, typed=form, bad=frozenset(bad),
+            flash=(f"{n} box{'' if n == 1 else 'es'} need{'s' if n == 1 else ''} "
+                   "just a number, like 12. The rest are saved."))
     # Back to the weekly page once the backfill lands: catching up is a job you
     # finish and leave, not a place to stay.
     return RedirectResponse(f"/checkin?saved={saved}", status_code=303)
@@ -1189,7 +1717,8 @@ def metric_page(metric_id: int, request: Request, year: int = 0, quarter: int = 
                              year or None, quarter or None)
     if mvm is None:
         raise HTTPException(404)
-    otos = con.execute(
+    oto = features.oto_enabled(real)
+    otos = [] if not oto else con.execute(
         """SELECT o.*, u.display_name AS author FROM one_three_ones o
            LEFT JOIN users u ON u.id = o.created_by
            WHERE o.metric_id = ? ORDER BY o.week_start DESC""",
@@ -1199,7 +1728,7 @@ def metric_page(metric_id: int, request: Request, year: int = 0, quarter: int = 
     # "Enter" is only offered to the person whose page it would actually work
     # on: /checkin lists the metrics you own, so an editor who is not the DRI
     # would follow the link and find the metric missing.
-    demo_on = dbm.get_setting(real, "display_demo_data", "0") == "1"
+    demo_on = features.screenshot_mode_on(real, now)
     # Admins re-own the metric right here, where its owner is shown. Not in
     # demo mode: the page reads the demo db, and its ids mean nothing in the real one.
     owners = (real.execute("SELECT id, display_name FROM users WHERE is_active = 1 "
@@ -1211,7 +1740,7 @@ def metric_page(metric_id: int, request: Request, year: int = 0, quarter: int = 
                   can_edit=user["role"] in ("editor", "admin"),
                   can_enter=(user["role"] != "viewer" and not mvm.archived
                              and mvm.dri_user_id == _data_actor_id(con, user)),
-                  demo_on=demo_on)
+                  oto=oto, demo_on=demo_on)
 
 
 # ---------------------------------------------------------------- CSV export
@@ -1253,10 +1782,26 @@ def _link_session_owns(request: Request, con: sqlite3.Connection, user,
         raise full_login_required(request)
 
 
+def _oto_or_404(real: sqlite3.Connection) -> None:
+    """The 1-3-1 is a setting, off by default (features.oto_enabled). Off, its
+    pages do not exist: a link from an old DM lands on a 404, not a form."""
+    if not features.oto_enabled(real):
+        raise HTTPException(404)
+
+
+def _oto_back(nxt: str) -> str:
+    """Where a filed 1-3-1 returns to: the page it was opened from when that
+    is a local path, else the board."""
+    return nxt if nxt and _is_local_path(nxt) else "/"
+
+
 @app.get("/131/{metric_id}/{week}", response_class=HTMLResponse)
 def one_three_one_page(metric_id: int, week: str, request: Request,
+                       next: str = "",
                        user=Depends(require_editor),
-                       con: sqlite3.Connection = Depends(data_db_dep)):
+                       con: sqlite3.Connection = Depends(data_db_dep),
+                       real: sqlite3.Connection = Depends(db_dep)):
+    _oto_or_404(real)
     m = _metric_or_404(con, metric_id)
     _link_session_owns(request, con, user, m)
     w = wk.parse_week(week)
@@ -1278,9 +1823,14 @@ def one_three_one_page(metric_id: int, week: str, request: Request,
     # The evidence, above the form. Whoever files this has to reconstruct the
     # metric's last two months from memory otherwise, in another tab.
     mvm = gridm.build_metric(con, metric_id, datetime.now(timezone.utc))
+    # "Red last week" only when that week really was red: a 1-3-1 opened for
+    # a week that is not (an old link, a revision) must not say so.
+    pt = {p.week: p for p in mvm.points}.get(w)
     return render(request, "onethreeone.html", user=user, active="grid",
                   metric=m, dri_name=dri["display_name"] if dri else None,
                   week=week, week_date=w, existing=existing, m=mvm,
+                  week_red=bool(pt and pt.state == "red"),
+                  back=_oto_back(next),
                   superseded=[dict(r, options=json.loads(r["options_json"]))
                               for r in (dict(x) for x in superseded)],
                   revise=bool(request.query_params.get("revise")),
@@ -1291,10 +1841,13 @@ def one_three_one_page(metric_id: int, week: str, request: Request,
 def one_three_one_save(metric_id: int, week: str, request: Request,
                        problem: str = Form(...), option1: str = Form(...),
                        option2: str = Form(...), option3: str = Form(...),
-                       recommendation: str = Form(...),
+                       recommendation: str = Form(...), next: str = Form(""),
                        user=Depends(require_editor),
-                       con: sqlite3.Connection = Depends(data_db_dep)):
-    _link_session_owns(request, con, user, _metric_or_404(con, metric_id))
+                       con: sqlite3.Connection = Depends(data_db_dep),
+                       real: sqlite3.Connection = Depends(db_dep)):
+    _oto_or_404(real)
+    m = _metric_or_404(con, metric_id)
+    _link_session_owns(request, con, user, m)
     wk.parse_week(week)
     # Supersede rather than overwrite, and never silently drop the write: the
     # old INSERT OR IGNORE discarded a second filing without a word, which is
@@ -1309,7 +1862,9 @@ def one_three_one_save(metric_id: int, week: str, request: Request,
            VALUES (?,?,?,?,?,?)""",
         (metric_id, week, problem, json.dumps([option1, option2, option3]),
          recommendation, _data_actor_id(con, _real_actor(request, user))))
-    return RedirectResponse(f"/m/{metric_id}", status_code=303)
+    return set_flash(
+        RedirectResponse(_oto_back(next), status_code=303),
+        f"Saved your 1-3-1 for {m['name']}. Bring it to the team meeting.")
 
 
 # ---------------------------------------------------------------- TV display
@@ -1357,9 +1912,11 @@ def tv_shortcut(request: Request, view: str = "",
     return RedirectResponse(f"/display?token={token}{pin}", status_code=302)
 
 
-def _tv_context(con: sqlite3.Connection):
+def _tv_context(con: sqlite3.Connection, real: sqlite3.Connection):
+    """`con` is the data db (the demo copy in screenshot mode); every switch
+    is read from `real`, where settings live."""
     now = datetime.now(timezone.utc)
-    return (gridm.build_tv(con, now),
+    return (gridm.build_tv(con, now, oto=features.oto_enabled(real)),
             now.astimezone(wk.BUSINESS_TZ).strftime("%-I:%M %p"))
 
 
@@ -1380,11 +1937,12 @@ def _screensaver_active(con: sqlite3.Connection, now: datetime) -> bool:
 # of the one board, never a second query path.
 TV_VIEWS = ("board", "act", "key", "ceo", "clients")
 TV_VIEW_LABELS = {"board": "Full board",
-                  "act": "Act on this",
-                  "key": "Key metrics",
+                  "act": "Needs you",
+                  "key": "Key numbers",
                   "ceo": "CEO metrics",
                   "clients": "Clients"}
 TV_ROTATE_DEFAULT = 45
+CEO_TV_MIN_NUMBERS = 4
 # The poll is the only thing that advances a rotation, so a period shorter than
 # it would just be the poll interval with extra steps.
 TV_ROTATE_MIN = 10
@@ -1404,12 +1962,13 @@ def _view_has_content(view: str, tv) -> bool:
     when the company is doing well - the best case must not look like a
     fault."""
     if view == "act":
-        return bool(tv.actions)
+        return bool(tv.needs)
     if view == "key":
         return any(r.is_key for col in tv.columns for sec in col for r in sec.rows)
     if view == "ceo":
-        # Seven empty slots is a setup screen, not a board.
-        return bool(tv.ceo and tv.ceo.mapped)
+        # Mostly-empty tiles are a setup screen, not a board: the view earns
+        # its turn once four of the seven show a number.
+        return bool(tv.ceo and tv.ceo.numbers >= CEO_TV_MIN_NUMBERS)
     if view == "clients":
         return bool(tv.roster)
     return True
@@ -1469,12 +2028,13 @@ def display_page(request: Request, token: str = "", view: str = "",
     if _screensaver_active(real, now):
         return render(request, "display.html", tv=None, token=token,
                       pinned="", sleep=_sleep_context(now))
-    tv, rendered_at = _tv_context(con)
+    tv, rendered_at = _tv_context(con, real)
     # `pinned` rides into the poll URL so a human who chose a view keeps it;
     # the TV passes nothing and therefore rotates.
     return render(request, "display.html", tv=tv, token=token,
                   view=_tv_view(real, tv, now, view), pinned=view,
-                  rendered_at=rendered_at)
+                  rendered_at=rendered_at,
+                  screenshot_on=features.screenshot_mode_on(real, now))
 
 
 @app.get("/display/body", response_class=HTMLResponse)
@@ -1487,21 +2047,25 @@ def display_body(request: Request, token: str = "", view: str = "",
         html = templates.env.get_template("_display_sleep.html").render(
             sleep=_sleep_context(now))
     else:
-        tv, rendered_at = _tv_context(con)
+        tv, rendered_at = _tv_context(con, real)
         html = templates.env.get_template("_display_body.html").render(
             tv=tv, rendered_at=rendered_at,
-            view=_tv_view(real, tv, now, view))
+            view=_tv_view(real, tv, now, view),
+            screenshot_on=features.screenshot_mode_on(real, now))
     return HTMLResponse(f'<div class="board" id="tvroot">{html}</div>')
 
 
 # ---------------------------------------------------------------- admin
 @app.get("/admin", response_class=HTMLResponse)
-def admin_root(user=Depends(require_admin)):
-    """Health first, structure second. Opening Admin used to drop you into the
-    metric editor - the answer to "what shall I change?" before the answer to
-    "does any of this work?". Setup & status reads live state and is also the
-    page a half-configured instance needs on its first day."""
-    return RedirectResponse("/admin/status", status_code=303)
+def admin_root(user=Depends(require_admin),
+               con: sqlite3.Connection = Depends(db_dep)):
+    """Metrics is what an admin opens Admin for, week to week. Only when
+    something is broken does Admin open on Settings instead, whose "Needs
+    fixing" strip lists it with a Fix button per line. Local checks plus the
+    cached Slack answers only: no network on the way in."""
+    if readiness.needs_fixing(con, datetime.now(timezone.utc)):
+        return RedirectResponse("/admin/settings", status_code=303)
+    return RedirectResponse("/admin/metrics", status_code=303)
 
 
 def _metric_writers(con: sqlite3.Connection) -> dict[int, dict]:
@@ -1536,9 +2100,21 @@ def _metric_writers(con: sqlite3.Connection) -> dict[int, dict]:
 def admin_metrics(request: Request, show_archived: int = 0,
                   template: str = "", created: int = 0, skipped: int = 0,
                   added: str = "", dup: str = "", add: int = 0,
+                  done: str = "", m: int = 0, sec: int = 0,
                   user=Depends(require_admin),
                   con: sqlite3.Connection = Depends(db_dep)):
     writers = _metric_writers(con)
+    # "done" + "m": the message that sits ON the row you just changed. Every
+    # move, star, archive and save used to reload at the top of a long page.
+    done_row = None
+    if done in METRIC_DONE and m:
+        row = con.execute("SELECT id, name, section_id, metric_type FROM metrics "
+                          "WHERE id = ?", (m,)).fetchone()
+        if row:
+            done_row = {"id": row["id"], "name": row["name"], "kind": done,
+                        "section_id": row["section_id"],
+                        "numeric": row["metric_type"] == "numeric",
+                        "text": METRIC_DONE[done]}
     sections, archived_total = [], 0
     for s in con.execute("SELECT * FROM sections ORDER BY sort_order, id"):
         rows = con.execute(
@@ -1565,7 +2141,26 @@ def admin_metrics(request: Request, show_archived: int = 0,
                   ceo_slots=ceom.SLOTS,
                   ceo_installed=(template == "ceo"),
                   ceo_created=created, ceo_skipped=skipped,
-                  added=added, dup=dup, add_section=add)
+                  added=added, dup=dup, add_section=add, done=done_row,
+                  sec_done=(done if done in SECTION_DONE and sec else ""),
+                  sec_done_id=sec, section_done_text=SECTION_DONE.get(done, ""))
+
+
+# What the row says after each action. Plain words, by the row.
+METRIC_DONE = {
+    "up": "Moved up.", "down": "Moved down.",
+    "starred": "Starred. It is a key number now.", "unstarred": "Not a key number now.",
+    "saved": "Saved.", "archived": "Archived. Its history is kept.",
+    "restored": "Back on the board.",
+    "added": "Added.",
+}
+SECTION_DONE = {"shown": "Section is on the board again.",
+                "hidden": "Section hidden. It is off the board, My numbers and reminders."}
+
+
+def _metric_back(metric_id: int, done: str) -> RedirectResponse:
+    return RedirectResponse(f"/admin/metrics?done={done}&m={metric_id}#met-{metric_id}",
+                            status_code=303)
 
 
 @app.post("/admin/metrics/templates/ceo")
@@ -1610,15 +2205,15 @@ def move_metric(metric_id: int, dir: str = Form(...), user=Depends(require_admin
         ids[i], ids[j] = ids[j], ids[i]
         for pos, mid in enumerate(ids):
             con.execute("UPDATE metrics SET sort_order = ? WHERE id = ?", (pos, mid))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    return _metric_back(metric_id, "up" if dir == "up" else "down")
 
 
 @app.post("/admin/metrics/{metric_id}/key")
 def toggle_key_metric(metric_id: int, user=Depends(require_admin),
                       con: sqlite3.Connection = Depends(db_dep)):
-    _metric_or_404(con, metric_id)
+    m = _metric_or_404(con, metric_id)
     con.execute("UPDATE metrics SET is_key = 1 - is_key WHERE id = ?", (metric_id,))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    return _metric_back(metric_id, "unstarred" if m["is_key"] else "starred")
 
 
 def _is_local_path(target: str) -> bool:
@@ -1664,7 +2259,12 @@ def add_section(name: str = Form(...), icon: str = Form("chart"),
 def toggle_section(section_id: int, user=Depends(require_admin),
                    con: sqlite3.Connection = Depends(db_dep)):
     con.execute("UPDATE sections SET is_enabled = 1 - is_enabled WHERE id = ?", (section_id,))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    row = con.execute("SELECT is_enabled FROM sections WHERE id = ?", (section_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404)
+    done = "shown" if row["is_enabled"] else "hidden"
+    return RedirectResponse(f"/admin/metrics?done={done}&sec={section_id}#sec-{section_id}",
+                            status_code=303)
 
 
 @app.post("/admin/metrics")
@@ -1683,13 +2283,16 @@ def add_metric(section_id: int = Form(...), name: str = Form(...),
     if not name:
         return back()
     try:
-        admin_ops.create_metric(
+        new_id = admin_ops.create_metric(
             con, section_id, name, metric_type, rollup, direction, unit or None,
             int(dri_user_id) if dri_user_id else None,
             wk.current_week(datetime.now(timezone.utc)))
     except admin_ops.Conflict:
         return back(f"dup={quote_plus(name)}")
-    return back(f"added={quote_plus(name)}")
+    if again:
+        return back(f"added={quote_plus(name)}")
+    # The New-metric form: land ON the new row, which says what to do next.
+    return _metric_back(new_id, "added")
 
 
 @app.get("/admin/metrics/{metric_id}", response_class=HTMLResponse)
@@ -1747,40 +2350,56 @@ def edit_metric(request: Request, metric_id: int, section_id: int = Form(...),
                       flash=str(e), flash_kind="err")
         resp.status_code = 409
         return resp
-    return RedirectResponse("/admin/metrics", status_code=303)
+    return _metric_back(metric_id, "saved")
 
 
 @app.post("/admin/metrics/{metric_id}/archive")
 def archive_metric(metric_id: int, user=Depends(require_admin),
                    con: sqlite3.Connection = Depends(db_dep)):
+    _metric_or_404(con, metric_id)
     con.execute("UPDATE metrics SET archived_at = datetime('now') WHERE id = ?", (metric_id,))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    # The row stays on the page as "Archived. Undo" until you leave.
+    return _metric_back(metric_id, "archived")
 
 
 @app.post("/admin/metrics/{metric_id}/unarchive")
 def unarchive_metric(metric_id: int, user=Depends(require_admin),
                      con: sqlite3.Connection = Depends(db_dep)):
+    _metric_or_404(con, metric_id)
     con.execute("UPDATE metrics SET archived_at = NULL WHERE id = ?", (metric_id,))
-    return RedirectResponse("/admin/metrics", status_code=303)
+    return _metric_back(metric_id, "restored")
 
 
 # ---------------- targets
+def _targets_page(request: Request, con: sqlite3.Connection, user, year: int,
+                  quarter: int, saved: int = 0, typed: Optional[dict] = None,
+                  errors: Optional[dict] = None) -> HTMLResponse:
+    now = datetime.now(timezone.utc)
+    rows = gridm.build_target_rows(con, year, quarter, now)
+    py, pq = (year - 1, 4) if quarter == 1 else (year, quarter - 1)
+    # Last quarter's GOALS, raw, for "Fill blanks from last quarter" and for
+    # +10% on a blank row. Plain numbers: they go into data- attributes.
+    prev = {r["metric_id"]: (r["baseline_value"], r["stretch_value"])
+            for r in con.execute(
+                "SELECT metric_id, baseline_value, stretch_value FROM targets "
+                "WHERE year = ? AND quarter = ?", (py, pq))}
+    missing = sum(1 for r in rows if r.baseline is None)
+    errors = errors or {}
+    return render(request, "admin_targets.html", user=user, active="targets",
+                  rows=rows, year=year, quarter=quarter, prev=prev,
+                  typed=typed or {}, errors=errors,
+                  missing=missing if missing else None,
+                  flash=(f"Saved {saved} goal{'' if saved == 1 else 's'}."
+                         if saved else None))
+
+
 @app.get("/admin/targets", response_class=HTMLResponse)
 def admin_targets(request: Request, year: Optional[int] = None, quarter: Optional[int] = None,
                   saved: int = 0,
                   user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
     """Targets, with last quarter's evidence on the same row as the input."""
-    now = datetime.now(timezone.utc)
-    y, q = wk.quarter_of(wk.current_week(now))
-    year = year or y
-    quarter = quarter or q
-    rows = gridm.build_target_rows(con, year, quarter, now)
-    missing = sum(1 for r in rows if r.baseline is None)
-    return render(request, "admin_targets.html", user=user, active="targets",
-                  rows=rows, year=year, quarter=quarter,
-                  missing=missing if missing else None,
-                  flash=(f"Saved {saved} target{'' if saved == 1 else 's'}."
-                         if saved else None))
+    y, q = wk.quarter_of(wk.current_week(datetime.now(timezone.utc)))
+    return _targets_page(request, con, user, year or y, quarter or q, saved=saved)
 
 
 @app.post("/admin/targets")
@@ -1789,29 +2408,39 @@ def save_targets(request: Request, year: int = Form(...), quarter: int = Form(..
                  user=Depends(require_admin),
                  con: sqlite3.Connection = Depends(db_dep)):
     """One save for the page. Targets are set in a single sitting, and a Save
-    per row made it impossible to tell whether you had finished."""
+    per row made it impossible to tell whether you had finished.
+
+    "$1,500" and "12%" are numbers (admin_ops.parse_number). A half pair or a
+    word re-renders the page - status 200, everything typed still in its box,
+    the message by the row - and writes NOTHING: a page that saved the good
+    rows and dropped the rest is a page you cannot trust to be finished. This
+    used to be a raw JSON 422 that threw the whole sitting away."""
     live = {m["id"] for m in con.execute(
         "SELECT id FROM metrics WHERE archived_at IS NULL AND metric_type = 'numeric'")}
-    saved = 0
+    typed: dict[int, tuple[str, str]] = {}
+    pairs: dict[int, tuple[float, float]] = {}
+    errors: dict[int, str] = {}
     for key, value in form.items():
         if not key.startswith("b:"):
             continue
-        mid = int(key[2:])
+        try:
+            mid = int(key[2:])
+        except ValueError:
+            raise HTTPException(422, "Bad field")
         if mid not in live:
             raise HTTPException(403, "Not a live numeric metric")
-        b, st = value.strip(), form.get(f"s:{mid}", "").strip()
-        if b == "" or st == "":
-            # A target is a PAIR - baseline scores weeks 1-6 and stretch the
-            # rest, so half of one would silently score half the quarter
-            # against nothing. Blank both to leave a metric unset.
-            if b == "" and st == "":
-                continue
-            raise HTTPException(422, "Set both a baseline and a stretch, or neither")
-        try:
-            bv, sv = float(b), float(st)
-        except ValueError:
-            raise HTTPException(422, f"Targets must be numbers: {b!r}, {st!r}")
-        saved += admin_ops.save_target(con, mid, year, quarter, bv, sv)
+        b, st = value, form.get(f"s:{mid}", "")
+        typed[mid] = (b, st)
+        pair, err = admin_ops.parse_target_pair(b, st)
+        if err:
+            errors[mid] = err
+        elif pair:
+            pairs[mid] = pair
+    if errors:
+        return _targets_page(request, con, user, year, quarter,
+                             typed=typed, errors=errors)
+    saved = sum(admin_ops.save_target(con, mid, year, quarter, bv, sv)
+                for mid, (bv, sv) in pairs.items())
     con.commit()
     return RedirectResponse(
         f"/admin/targets?year={year}&quarter={quarter}&saved={saved}", status_code=303)
@@ -1855,6 +2484,9 @@ def _users_page(request: Request, con: sqlite3.Connection, user, sort: str = "",
         owned_by.setdefault(m["dri_user_id"], []).append(m)
     return render(request, "admin_users.html", user=user, active="users",
                   users=users, sort=sort, open_uid=open_uid,
+                  role_labels=ROLE_LABELS,
+                  ceo_by_person=features.ceo_visibility(con) == "admins",
+                  can_match=bool(dbm.get_setting(con, "slack_bot_token")),
                   orphans=admin_ops.orphaned_metrics(con),
                   owned_by=owned_by,
                   active_users=[u for u in users if u["is_active"]],
@@ -1865,11 +2497,25 @@ def _users_page(request: Request, con: sqlite3.Connection, user, sort: str = "",
                   **ctx)
 
 
+# Roles in what they let a person DO. The stored values stay admin/editor/viewer.
+ROLE_LABELS = {"admin": "Can change setup", "editor": "Can enter numbers",
+               "viewer": "Can only look"}
+# The line a drawer shows after a save inside it, so you can see it landed.
+PEOPLE_DONE = {"role": "Role saved.", "notify": "Saved. Reminders go there now.",
+               "ceo": "Saved.", "active": "Saved."}
+
+
+def _person_back(uid: int, done: str) -> RedirectResponse:
+    return RedirectResponse(f"/admin/users?open={uid}&done={done}#usr-{uid}",
+                            status_code=303)
+
+
 @app.get("/admin/users", response_class=HTMLResponse)
 def admin_users(request: Request, sort: str = "", open: int = 0,
-                handed: int = -1, to: int = 0, user=Depends(require_admin),
+                handed: int = -1, to: int = 0, done: str = "",
+                user=Depends(require_admin),
                 con: sqlite3.Connection = Depends(db_dep)):
-    ctx = {}
+    ctx = {"drawer_msg": PEOPLE_DONE.get(done)}
     if handed >= 0:
         names = dict(con.execute("SELECT id, display_name FROM users "
                                  "WHERE id IN (?, ?)", (open, to)).fetchall())
@@ -1898,10 +2544,17 @@ def hand_over_metrics(uid: int, to_user_id: int = Form(...), user=Depends(requir
 
 @app.post("/admin/users", response_class=HTMLResponse)
 def add_user(request: Request, display_name: str = Form(...), email: str = Form(...),
-             role: str = Form("editor"),
+             role: str = Form("editor"), slack_member_id: str = Form(""),
              user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
+    if role not in ROLE_LABELS:
+        raise HTTPException(422, "Unknown role")
+    slack_id = slack_member_id.strip() or None
+    if slack_id and not readiness.SLACK_ID_RE.match(slack_id):
+        return _users_page(request, con, user, flash_kind="err",
+                           flash=f"{slack_id} does not look like a Slack member ID "
+                                 "(it starts with U, like U0123ABC). Nobody was added.")
     try:
-        _, pw = admin_ops.create_user(con, display_name, email, role)
+        _, pw = admin_ops.create_user(con, display_name, email, role, slack_id)
     except admin_ops.Conflict:
         return _users_page(request, con, user,
                            flash=f"{email} already exists.", flash_kind="err")
@@ -1914,8 +2567,10 @@ def set_role(uid: int, role: str = Form(...), user=Depends(require_admin),
              con: sqlite3.Connection = Depends(db_dep)):
     if uid == user["id"]:
         raise HTTPException(400, "Cannot change your own role")
+    if role not in ROLE_LABELS:
+        raise HTTPException(422, "Unknown role")
     con.execute("UPDATE users SET role = ? WHERE id = ?", (role, uid))
-    return RedirectResponse("/admin/users", status_code=303)
+    return _person_back(uid, "role")
 
 
 @app.post("/admin/users/{uid}/notify")
@@ -1933,7 +2588,19 @@ def set_notify(uid: int, notify_channel: str = Form("slack"), address: str = For
     else:
         con.execute("UPDATE users SET notify_channel = ?, notify_address = ? "
                     "WHERE id = ?", (notify_channel, addr, uid))
-    return RedirectResponse("/admin/users", status_code=303)
+    return _person_back(uid, "notify")
+
+
+@app.post("/admin/users/{uid}/ceo")
+def set_can_see_ceo(uid: int, can_see_ceo: str = Form(""), user=Depends(require_admin),
+                    con: sqlite3.Connection = Depends(db_dep)):
+    """users.can_see_ceo: the CEO metrics page for one person while visibility
+    is "admins only" (features.can_see_ceo). An admin always sees it."""
+    if con.execute("SELECT 1 FROM users WHERE id = ?", (uid,)).fetchone() is None:
+        raise HTTPException(404)
+    con.execute("UPDATE users SET can_see_ceo = ? WHERE id = ?",
+                (1 if can_see_ceo else 0, uid))
+    return _person_back(uid, "ceo")
 
 
 @app.post("/admin/users/{uid}/toggle")
@@ -1945,7 +2612,7 @@ def toggle_user(uid: int, user=Depends(require_admin),
     if target is None:
         raise HTTPException(404)
     admin_ops.set_user_active(con, uid, not target["is_active"])
-    return RedirectResponse("/admin/users", status_code=303)
+    return _person_back(uid, "active")
 
 
 @app.post("/admin/users/{uid}/impersonate")
@@ -2010,7 +2677,7 @@ def send_reset_link(uid: int, request: Request, user=Depends(require_admin),
         return _users_page(
             request, con, user, flash_kind="err",
             flash=f"{target['display_name']} {detail}. Use Reset password "
-                  "instead, or check Admin > Setup & status.")
+                  "instead, or check Admin › Status.")
     return _users_page(
         request, con, user, flash_kind="ok",
         flash=f"Reset link sent to {target['display_name']} over "
@@ -2162,7 +2829,7 @@ def admin_tokens(request: Request, cleared: int = 0,
 
 
 @app.post("/admin/tokens", response_class=HTMLResponse)
-def create_token(request: Request, name: str = Form(...), scope: str = Form("read_write"),
+def create_token(request: Request, name: str = Form(...), scope: str = Form("read"),
                  user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
     raw = new_api_token(con, name.strip(), scope, user["id"])
     return _tokens_page(request, user, con, new_token=raw, new_name=name.strip(),
@@ -2275,11 +2942,18 @@ def _audit_items(con: sqlite3.Connection, metric_id: Optional[int] = None,
                                 a["new_numeric"], a["new_status"]),
             "by": a["actor_name"] or a["token_name"] or "-",
             "source": a["source"],
+            "source_label": AUDIT_SOURCES.get(a["source"], a["source"]),
             "late": changed >= wk.stale_at(week),
         })
     if late_only:
         items = [i for i in items if i["late"]]
     return items[:limit]
+
+
+# One word per source, the same in the filter and in the chips.
+AUDIT_SOURCES = {"manual": "by hand", "api": "automation", "slack": "Slack reply",
+                 "telegram": "Telegram reply", "sms": "text reply",
+                 "whatsapp": "WhatsApp reply"}
 
 
 @app.get("/admin/activity", response_class=HTMLResponse)
@@ -2294,10 +2968,10 @@ def admin_activity(request: Request, who: str = "", metric: str = "",
     items = _audit_items(con, int(metric) if metric.isdigit() else None,
                          limit=LIMIT,
                          who=int(who) if who.isdigit() else None,
-                         source=source if source in ("manual", "api", "slack") else "",
+                         source=source if source in AUDIT_SOURCES else "",
                          late_only=bool(late))
     return render(request, "admin_activity.html", user=user, active="activity",
-                  items=items, limit=LIMIT,
+                  items=items, limit=LIMIT, sources=AUDIT_SOURCES,
                   filtered=bool(who or metric or source or late),
                   who=who, metric=metric, source=source, late=bool(late),
                   people=con.execute(
@@ -2311,8 +2985,9 @@ def admin_activity(request: Request, who: str = "", metric: str = "",
 def _status_page(request: Request, user, con: sqlite3.Connection,
                  matched: str = "", proposal=None, proposal_error=None):
     now = datetime.now(timezone.utc)
+    checks = readiness.sort_checks(readiness.local_checks(con, now))
     return render(request, "admin_status.html", user=user, active="status",
-                  checks=readiness.local_checks(con, now),
+                  checks=checks,
                   network=readiness.network_checks(con, now),
                   sweeps=readiness.sweep_runs(con, now),
                   proposal=proposal, proposal_error=proposal_error,
@@ -2353,56 +3028,177 @@ def admin_status_apply_ids(pair: list[str] = Form([]), user=Depends(require_admi
 
 
 # ---------------- settings
-@app.get("/admin/settings", response_class=HTMLResponse)
-def admin_settings(request: Request, saved: str = "", tab: str = "",
-                   user=Depends(require_admin),
-                   con: sqlite3.Connection = Depends(db_dep)):
+# Settings is ONE page of groups (no tabs): a busy admin comes in for one
+# thing, and the thing was always on the other tab. Every row has an id, and
+# every save comes back to it with "Saved" beside it. Rows live in
+# _settings_row.html when htmx re-renders them in place (switches, ticks,
+# selects); the rest are plain forms that redirect back to their anchor.
+SETTINGS_GROUPS = (
+    ("g-tv", "TV"), ("g-ceo", "CEO metrics"), ("g-rem", "Reminders"),
+    ("g-red", "Red numbers"), ("g-board", "Board"),
+    ("g-shot", "Screenshot mode"), ("g-conn", "Connections"))
+SETTINGS_ANCHORS = frozenset({
+    "tv-display", "tv-views", "screensaver", "goal-band", "tv-preview",
+    "ceo-visibility", "ceo-view", "ceo-breakdown", "ceo-headcount",
+    "nudges", "late-list", "red-alert", "public-url", "test-reminder",
+    "oto", "display-window", "screenshot",
+    "slack", "channels", "teams", "twilio", "gchat", "telegram",
+    "api-keys", "activity",
+} | {g for g, _ in SETTINGS_GROUPS})
+# The three old tabs, for ?tab= links still out there (bookmarks, /ceo).
+SETTINGS_OLD_TABS = {"display": "g-tv", "notify": "g-rem", "advanced": "g-shot"}
+# Old panel ids that were renamed.
+SETTINGS_RENAMED = {"demo": "screenshot"}
+
+# Switches that save on tap. name -> (row it lives on, settings key).
+SETTINGS_SWITCHES = {
+    "nudges": ("nudges", "nudges_enabled"),
+    "alerts": ("late-list", "alerts_enabled"),
+    "screensaver": ("screensaver", "screensaver_enabled"),
+    "oto": ("oto", features.OTO_KEY),
+}
+# One switch can sit on two rows ("alerts" is both the Wednesday late list and
+# the red-number alert - one setting gates every sweep), and the Monday row
+# says when the master switch is off. A save re-renders every row it changes.
+SWITCH_ROWS = {
+    "nudges": ("nudges",),
+    "alerts": ("late-list", "red-alert", "nudges"),
+    "screensaver": ("screensaver",),
+    "oto": ("oto",),
+}
+
+# "Send me a test reminder" result codes -> what the row says.
+NUDGE_TEST = ("sent", "noid", "notready", "failed")
+
+
+def _is_htmx(request: Request) -> bool:
+    return request.headers.get("HX-Request") == "true"
+
+
+def _live_token_count(con: sqlite3.Connection) -> int:
+    return con.execute(
+        """SELECT COUNT(*) c FROM api_tokens WHERE revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > datetime('now'))""").fetchone()["c"]
+
+
+def _connection_chips(con: sqlite3.Connection, slack_verify) -> dict[str, tuple[str, str]]:
+    """Each Connections row's chip: (css modifier, word). Optional channels
+    nobody set up are grey "Not used", never amber."""
+    def g(k):
+        return (dbm.get_setting(con, k) or "").strip()
+    used, not_used, half = ("on", "Set up"), ("off", "Not used"), ("warn", "Needs setup")
+    if slack_verify.state == readiness.BLOCKED:
+        slack = ("blocked", "Needs fixing")
+    elif g("slack_bot_token") or g("slack_webhook_url"):
+        slack = ("on", "Connected")
+    else:
+        slack = half
+    tw = [g("twilio_account_sid"), g("twilio_auth_token"), g("twilio_from")]
+    return {
+        "slack": slack,
+        "teams": used if g("teams_webhook_url") else not_used,
+        "twilio": used if all(tw) else (half if any(tw) else not_used),
+        "gchat": used if g("gchat_webhook_url") else not_used,
+        "telegram": used if g("telegram_bot_token") else not_used,
+    }
+
+
+def _nudge_test_text(code: str, me: sqlite3.Row) -> tuple[str, str]:
+    """(ok|err, sentence) for the test-reminder row."""
+    label = channels.LABELS[channels.user_channel(me)]
+    return {
+        "sent": ("ok", f"Sent to you in {label} just now"),
+        "noid": ("err", "Not sent: you have no Slack ID. Add it in People"),
+        "notready": ("err", f"Not sent: your {label} is not set up. Check People"),
+        "failed": ("err", f"Not sent: {label} did not take it. See Status"),
+    }.get(code, ("", ""))
+
+
+def _settings_ctx(request: Request, con: sqlite3.Connection, user,
+                  saved: str = "") -> dict:
+    now = datetime.now(timezone.utc)
     goal_metrics = con.execute(
         """SELECT m.id, m.name, s.name AS section FROM metrics m
            JOIN sections s ON s.id = m.section_id
            WHERE m.archived_at IS NULL AND m.metric_type = 'numeric'
            ORDER BY s.sort_order, m.sort_order""").fetchall()
     names = {gm["id"]: gm["name"] for gm in goal_metrics}
-    # An unknown ?tab= falls back to the first group rather than rendering a
-    # page with no panels on it at all.
-    tab = tab if tab in ("display", "notify", "advanced") else "display"
-    return render(request, "admin_settings.html", user=user, active="settings",
-                  tab=tab,
-                  display_token=dbm.get_setting(con, "display_token"),
-                  slack_webhook_url=dbm.get_setting(con, "slack_webhook_url") or "",
-                  slack_bot_token=dbm.get_setting(con, "slack_bot_token") or "",
-                  slack_channel_id=dbm.get_setting(con, "slack_channel_id") or "",
-                  alerts_enabled=dbm.get_setting(con, "alerts_enabled", "0") == "1",
-                  screensaver_enabled=dbm.get_setting(con, "screensaver_enabled", "0") == "1",
-                  screensaver_start=dbm.get_setting(con, "screensaver_start", "21:00"),
-                  screensaver_end=dbm.get_setting(con, "screensaver_end", "06:00"),
-                  view_labels=[(v, TV_VIEW_LABELS[v]) for v in TV_VIEWS],
-                  enabled_views=_enabled_views(con),
-                  rotate_seconds=_rotate_seconds(con),
-                  rotate_min=TV_ROTATE_MIN,
-                  demo_enabled=dbm.get_setting(con, "display_demo_data", "0") == "1",
-                  display_months=int(dbm.get_setting(con, "display_months", "2")),
-                  slack_signing_secret=dbm.get_setting(con, "slack_signing_secret") or "",
-                  nudges_enabled=dbm.get_setting(con, "nudges_enabled", "0") == "1",
-                  nudge_preset=dbm.get_setting(con, "nudge_preset", "mon_tue"),
-                  public_base_url=dbm.get_setting(con, "public_base_url") or "",
-                  channel_settings={k: dbm.get_setting(con, k) or ""
-                                    for k in _CHANNEL_SETTING_KEYS},
-                  goal_metrics=goal_metrics,
-                  ceo_slot_defs=ceom.SLOTS,
-                  ceo_slots=ceom.explicit_slots(con),
-                  ceo_breakdowns={k: [(i, names.get(i)) for i in ids]
-                                  for k, ids in ceom.all_breakdown_ids(con).items()},
-                  ceo_breakdown_err=request.query_params.get("bd_err", ""),
-                  ceo_detected={k: names.get(v) for k, v in ceom.resolve_slots(con).items()},
-                  ceo_headcount=ceom.headcount_history(con),
-                  ceo_headcount_err=request.query_params.get("hc_err", ""),
-                  hud_mrr_metric_id=dbm.get_setting(con, "hud_mrr_metric_id") or "",
-                  mrr_goal=dbm.get_setting(con, "mrr_goal") or "",
-                  mrr_milestones=dbm.get_setting(con, "mrr_milestones") or "",
-                  saved=saved,
-                  slack_verify=_slack_verify(con),
-                  base_url=str(request.base_url).rstrip("/"))
+    slack_verify = _slack_verify(con)
+    me = _real_actor(request, user)
+    test_code = request.query_params.get("test", "")
+    alerts_on = dbm.get_setting(con, "alerts_enabled", "0") == "1"
+    nudges_on = dbm.get_setting(con, "nudges_enabled", "0") == "1"
+    public_base_url = dbm.get_setting(con, "public_base_url") or ""
+    return dict(
+        user=user, active="settings", saved=SETTINGS_RENAMED.get(saved, saved),
+        groups=SETTINGS_GROUPS,
+        needs_fixing=readiness.needs_fixing(con, now),
+        display_token=dbm.get_setting(con, "display_token"),
+        slack_webhook_url=dbm.get_setting(con, "slack_webhook_url") or "",
+        slack_bot_token=dbm.get_setting(con, "slack_bot_token") or "",
+        slack_channel_id=dbm.get_setting(con, "slack_channel_id") or "",
+        slack_signing_secret=dbm.get_setting(con, "slack_signing_secret") or "",
+        alerts_enabled=alerts_on,
+        nudges_enabled=nudges_on,
+        nudge_preset=dbm.get_setting(con, "nudge_preset", "mon_tue"),
+        public_base_url=public_base_url,
+        # The same rule the Status page uses: a missing address is only a
+        # breakage once reminders are on.
+        public_url_blocked=nudges_on and not public_base_url.strip(),
+        screensaver_enabled=dbm.get_setting(con, "screensaver_enabled", "0") == "1",
+        screensaver_start=dbm.get_setting(con, "screensaver_start", "21:00"),
+        screensaver_end=dbm.get_setting(con, "screensaver_end", "06:00"),
+        view_labels=[(v, TV_VIEW_LABELS[v]) for v in TV_VIEWS],
+        enabled_views=_enabled_views(con),
+        rotate_seconds=_rotate_seconds(con),
+        rotate_min=TV_ROTATE_MIN,
+        screenshot_on=features.screenshot_mode_on(con, now),
+        oto_on=features.oto_enabled(con),
+        ceo_visibility=features.ceo_visibility(con),
+        display_months=gridm.clamp_display_months(
+            int(dbm.get_setting(con, "display_months", "2") or 2)),
+        channel_settings={k: dbm.get_setting(con, k) or ""
+                          for k in _CHANNEL_SETTING_KEYS},
+        chips=_connection_chips(con, slack_verify),
+        token_count=_live_token_count(con),
+        goal_metrics=goal_metrics,
+        ceo_slot_defs=ceom.SLOTS,
+        ceo_slots=ceom.explicit_slots(con),
+        ceo_breakdowns={k: [(i, names.get(i)) for i in ids]
+                        for k, ids in ceom.all_breakdown_ids(con).items()},
+        ceo_breakdown_err=request.query_params.get("bd_err", ""),
+        ceo_detected={k: names.get(v) for k, v in ceom.resolve_slots(con).items()},
+        ceo_headcount=ceom.headcount_history(con),
+        ceo_headcount_err=request.query_params.get("hc_err", ""),
+        hud_mrr_metric_id=dbm.get_setting(con, "hud_mrr_metric_id") or "",
+        mrr_goal=dbm.get_setting(con, "mrr_goal") or "",
+        mrr_milestones=dbm.get_setting(con, "mrr_milestones") or "",
+        slack_verify=slack_verify,
+        test_result=_nudge_test_text(test_code, me) if test_code in NUDGE_TEST else None,
+        my_people_url=readiness.person_url(me["id"]),
+        base_url=str(request.base_url).rstrip("/"),
+        old_tab_anchor=SETTINGS_OLD_TABS.get(request.query_params.get("tab", ""), ""),
+    )
+
+
+@app.get("/admin/settings", response_class=HTMLResponse)
+def admin_settings(request: Request, saved: str = "",
+                   user=Depends(require_admin),
+                   con: sqlite3.Connection = Depends(db_dep)):
+    # ?tab= is still accepted: the page scrolls to the group the old tab held
+    # (the template does it, and only when the link carries no #anchor).
+    return render(request, "admin_settings.html",
+                  **_settings_ctx(request, con, user, saved=saved))
+
+
+def _settings_rows(request: Request, con: sqlite3.Connection, user,
+                   rows: tuple[str, ...], saved: str, **extra) -> HTMLResponse:
+    """htmx answer for an in-place save: every row the save changed, each
+    swapped by id (hx-swap-oob), so typing elsewhere on the page is never
+    touched."""
+    ctx = _settings_ctx(request, con, user, saved=saved)
+    ctx.update(extra)
+    return render(request, "_settings_rows.html", rows=rows, **ctx)
 
 
 def _slack_verify(con: sqlite3.Connection) -> readiness.Check:
@@ -2413,28 +3209,64 @@ def _slack_verify(con: sqlite3.Connection) -> readiness.Check:
                 if c.key == "slack_token")
 
 
-# Which of the three groups each panel belongs to. One map, so a panel can
-# never be rendered in one tab and redirected to another.
-SETTINGS_TABS = {
-    "tv-display": "display", "tv-views": "display", "screensaver": "display",
-    "goal-band": "display", "ceo-view": "display", "ceo-breakdown": "display",
-    "ceo-headcount": "display", "display-window": "display",
-    "slack": "notify", "nudges": "notify", "channels": "notify",
-    "demo": "advanced",
-}
-
-
 def _settings_saved(section: str) -> RedirectResponse:
-    """Back to the panel you were working in, with a confirmation on it.
+    """Back to the row you were working on, with "Saved" beside it.
 
     A bare redirect to /admin/settings scrolls to the top and looks identical
     whether or not anything was written - which is how a public base URL got
-    filled in, discarded by a sibling toggle's reload, and reported as saved.
-    The tab rides along for the same reason: the anchor cannot land on a panel
-    the active tab is not rendering."""
-    tab = SETTINGS_TABS.get(section, "display")
+    filled in, discarded by a sibling toggle's reload, and reported as saved."""
+    section = section if section in SETTINGS_ANCHORS else "g-tv"
     return RedirectResponse(
-        f"/admin/settings?tab={tab}&saved={section}#{section}", status_code=303)
+        f"/admin/settings?saved={section}#{section}", status_code=303)
+
+
+def _settings_err(param: str, msg: str, anchor: str) -> RedirectResponse:
+    return RedirectResponse(
+        f"/admin/settings?{param}={quote_plus(msg)}#{anchor}", status_code=303)
+
+
+@app.post("/admin/settings/switch/{name}")
+def settings_switch(name: str, request: Request, on: str = Form(""),
+                    row: str = Form(""), next: str = Form(""),
+                    user=Depends(require_admin),
+                    con: sqlite3.Connection = Depends(db_dep)):
+    """One switch, one explicit value (never a flip: a double tap, or two
+    tabs, must not undo itself). htmx gets the changed rows back; a plain
+    form post goes back to the row."""
+    want = on in ("1", "on", "true")
+    if name == "screenshot":
+        now = datetime.now(timezone.utc)
+        if want and not features.screenshot_mode_on(con, now):
+            demo.reset()  # fresh pretend company every time it is switched on
+        features.set_screenshot_mode(con, want, now)
+        # The banner's "Turn off now" sends you back to the page you were on.
+        if next and _is_local_path(next):
+            return RedirectResponse(next, status_code=303)
+        return _settings_saved("screenshot")
+    if name not in SETTINGS_SWITCHES:
+        raise HTTPException(404)
+    home, key = SETTINGS_SWITCHES[name]
+    dbm.set_setting(con, key, "1" if want else "0")
+    shown = row if row in SWITCH_ROWS[name] else home
+    if _is_htmx(request):
+        rows = (shown,) + tuple(r for r in SWITCH_ROWS[name] if r != shown)
+        return _settings_rows(request, con, user, rows, saved=shown)
+    return _settings_saved(shown)
+
+
+@app.post("/admin/settings/ceo-visibility")
+def save_ceo_visibility(request: Request, ceo_visibility: str = Form("admins"),
+                        user=Depends(require_admin),
+                        con: sqlite3.Connection = Depends(db_dep)):
+    """Who sees the CEO metrics page: admins (plus anyone ticked on People)
+    or everyone signed in. features.can_see_ceo reads it."""
+    if ceo_visibility not in ("admins", "everyone"):
+        raise HTTPException(422, "admins or everyone")
+    dbm.set_setting(con, features.CEO_VIS_KEY, ceo_visibility)
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("ceo-visibility",),
+                              saved="ceo-visibility")
+    return _settings_saved("ceo-visibility")
 
 
 @app.post("/admin/settings/goal-band")
@@ -2453,9 +3285,7 @@ def add_ceo_category(slot: str, name: str = Form(""), user=Depends(require_admin
     try:
         ceom.add_category(con, slot, name, datetime.now(timezone.utc))
     except ValueError as e:
-        return RedirectResponse(
-            f"/admin/settings?tab=display&bd_err={quote_plus(str(e))}#ceo-breakdown",
-            status_code=303)
+        return _settings_err("bd_err", str(e), "ceo-breakdown")
     return _settings_saved("ceo-breakdown")
 
 
@@ -2475,9 +3305,7 @@ def add_ceo_headcount(month: str = Form(""), headcount: str = Form(""),
     try:
         ceom.set_headcount(con, month, headcount)
     except ValueError as e:
-        return RedirectResponse(
-            f"/admin/settings?tab=display&hc_err={quote_plus(str(e))}#ceo-headcount",
-            status_code=303)
+        return _settings_err("hc_err", str(e), "ceo-headcount")
     return _settings_saved("ceo-headcount")
 
 
@@ -2506,16 +3334,21 @@ def save_ceo_view(slot_revenue: str = Form(""), slot_expenses: str = Form(""),
 
 
 @app.post("/admin/settings/display-months")
-def save_display_months(display_months: int = Form(...), user=Depends(require_admin),
+def save_display_months(request: Request, display_months: int = Form(...),
+                        user=Depends(require_admin),
                         con: sqlite3.Connection = Depends(db_dep)):
     # The form offers 2-4; one month left the window empty before the month's
     # first Monday.
     dbm.set_setting(con, "display_months", str(gridm.clamp_display_months(display_months)))
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("display-window",),
+                              saved="display-window")
     return _settings_saved("display-window")
 
 
 @app.post("/admin/settings/tv-views")
-def save_tv_views(views: list[str] = Form([]), rotate_seconds: int = Form(TV_ROTATE_DEFAULT),
+def save_tv_views(request: Request, views: list[str] = Form([]),
+                  rotate_seconds: int = Form(TV_ROTATE_DEFAULT),
                   user=Depends(require_admin),
                   con: sqlite3.Connection = Depends(db_dep)):
     """Which views the TV cycles through, and how long each is up.
@@ -2528,6 +3361,8 @@ def save_tv_views(views: list[str] = Form([]), rotate_seconds: int = Form(TV_ROT
     n = max(0, min(3600, rotate_seconds))
     dbm.set_setting(con, "display_rotate_seconds",
                     str(0 if n == 0 else max(TV_ROTATE_MIN, n)))
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("tv-views",), saved="tv-views")
     return _settings_saved("tv-views")
 
 
@@ -2540,18 +3375,21 @@ def rotate_display_token(user=Depends(require_admin),
 
 @app.post("/admin/settings/demo-toggle")
 def demo_toggle(user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
-    turning_on = dbm.get_setting(con, "display_demo_data", "0") != "1"
-    dbm.set_setting(con, "display_demo_data", "1" if turning_on else "0")
+    """The old flip, kept for anything that still posts it. The page uses
+    /admin/settings/switch/screenshot, which takes an explicit value."""
+    now = datetime.now(timezone.utc)
+    turning_on = not features.screenshot_mode_on(con, now)
     if turning_on:
         demo.reset()  # fresh fictional data every time it is switched on
-    return _settings_saved("demo")
+    features.set_screenshot_mode(con, turning_on, now)
+    return _settings_saved("screenshot")
 
 
 @app.post("/admin/settings/alerts-toggle")
 def alerts_toggle(user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
     cur = dbm.get_setting(con, "alerts_enabled", "0")
     dbm.set_setting(con, "alerts_enabled", "0" if cur == "1" else "1")
-    return _settings_saved("slack")
+    return _settings_saved("late-list")
 
 
 @app.post("/admin/settings/screensaver-toggle")
@@ -2563,7 +3401,7 @@ def screensaver_toggle(user=Depends(require_admin),
 
 
 @app.post("/admin/settings/screensaver")
-def save_screensaver(screensaver_start: str = Form("21:00"),
+def save_screensaver(request: Request, screensaver_start: str = Form("21:00"),
                      screensaver_end: str = Form("06:00"),
                      user=Depends(require_admin),
                      con: sqlite3.Connection = Depends(db_dep)):
@@ -2575,6 +3413,8 @@ def save_screensaver(screensaver_start: str = Form("21:00"),
             dbm.set_setting(con, key, val.strip())
         except ValueError:
             dbm.set_setting(con, key, default)
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("screensaver",), saved="screensaver")
     return _settings_saved("screensaver")
 
 
@@ -2603,28 +3443,44 @@ def save_slack(slack_webhook_url: str = Form(""), slack_bot_token: str = Form(""
 
 
 @app.post("/admin/settings/nudges")
-def save_nudges(public_base_url: str = Form(""), nudge_preset: str = Form("mon_tue"),
+def save_nudges(request: Request, public_base_url: Optional[str] = Form(None),
+                nudge_preset: Optional[str] = Form(None),
                 user=Depends(require_admin), con: sqlite3.Connection = Depends(db_dep)):
-    dbm.set_setting(con, "public_base_url", public_base_url.strip().rstrip("/"))
+    """The web address and the reminder schedule. They live on different
+    rows now, so each field is saved only when it was sent: posting the
+    schedule must not blank the address."""
+    if public_base_url is not None:
+        dbm.set_setting(con, "public_base_url", public_base_url.strip().rstrip("/"))
     if nudge_preset in ("mon_tue", "mon", "tue"):
         dbm.set_setting(con, "nudge_preset", nudge_preset)
-    return _settings_saved("nudges")
+    if public_base_url is None and _is_htmx(request):
+        return _settings_rows(request, con, user, ("nudges",), saved="nudges")
+    return _settings_saved("public-url" if public_base_url is not None else "nudges")
 
 
 _CHANNEL_SETTING_KEYS = ("teams_webhook_url", "gchat_webhook_url",
                          "twilio_account_sid", "twilio_auth_token",
                          "twilio_from", "telegram_bot_token")
+# Which Connections row each field belongs to, for the anchor a save lands on.
+_CHANNEL_ROW = {"teams_webhook_url": "teams", "gchat_webhook_url": "gchat",
+                "twilio_account_sid": "twilio", "twilio_auth_token": "twilio",
+                "twilio_from": "twilio", "telegram_bot_token": "telegram"}
 
 
-def _save_channel_settings(con: sqlite3.Connection, form: dict[str, str]) -> None:
+def _save_channel_settings(con: sqlite3.Connection, form: dict) -> None:
+    """Saves the fields that were SENT. Each channel is its own form now, and
+    saving Teams must not blank the Telegram token it never showed."""
     for key in _CHANNEL_SETTING_KEYS:
-        dbm.set_setting(con, key, (form.get(key) or "").strip())
+        if form.get(key) is not None:
+            dbm.set_setting(con, key, form[key].strip())
 
 
-def _channel_form(teams_webhook_url: str = Form(""), gchat_webhook_url: str = Form(""),
-                  twilio_account_sid: str = Form(""), twilio_auth_token: str = Form(""),
-                  twilio_from: str = Form(""),
-                  telegram_bot_token: str = Form("")) -> dict[str, str]:
+def _channel_form(teams_webhook_url: Optional[str] = Form(None),
+                  gchat_webhook_url: Optional[str] = Form(None),
+                  twilio_account_sid: Optional[str] = Form(None),
+                  twilio_auth_token: Optional[str] = Form(None),
+                  twilio_from: Optional[str] = Form(None),
+                  telegram_bot_token: Optional[str] = Form(None)) -> dict:
     """Declared fields rather than `await request.form()`: an async endpoint
     runs on the event loop while Depends(db_dep) opened its SQLite connection
     in a worker thread, and sqlite3 refuses to be used across the two. Both
@@ -2637,11 +3493,16 @@ def _channel_form(teams_webhook_url: str = Form(""), gchat_webhook_url: str = Fo
             "telegram_bot_token": telegram_bot_token}
 
 
+def _channel_anchor(form: dict) -> str:
+    rows = {_CHANNEL_ROW[k] for k, v in form.items() if v is not None}
+    return rows.pop() if len(rows) == 1 else "channels"
+
+
 @app.post("/admin/settings/channels")
 def save_channels(form: dict = Depends(_channel_form), user=Depends(require_admin),
                   con: sqlite3.Connection = Depends(db_dep)):
     _save_channel_settings(con, form)
-    return _settings_saved("channels")
+    return _settings_saved(_channel_anchor(form))
 
 
 @app.post("/admin/settings/telegram-register")
@@ -2651,7 +3512,7 @@ def telegram_register(request: Request, form: dict = Depends(_channel_form),
     """Save the channel settings, then point the Telegram bot's webhook at
     this server (with a generated secret token) so typed replies work."""
     _save_channel_settings(con, form)
-    token = (form.get("telegram_bot_token") or "").strip()
+    token = (dbm.get_setting(con, "telegram_bot_token") or "").strip()
     base = (dbm.get_setting(con, "public_base_url")
             or str(request.base_url).rstrip("/"))
     secret = dbm.get_setting(con, "telegram_webhook_secret")
@@ -2669,7 +3530,7 @@ def telegram_register(request: Request, form: dict = Depends(_channel_form),
             log.info("telegram setWebhook: %s %s", r.status_code, r.text[:200])
         except Exception as e:  # network failure must not 500 the settings page
             log.warning("telegram setWebhook failed: %s", e)
-    return _settings_saved("channels")
+    return _settings_saved("telegram")
 
 
 @app.post("/admin/settings/nudges-toggle")
@@ -2679,22 +3540,35 @@ def nudges_toggle(user=Depends(require_admin), con: sqlite3.Connection = Depends
     return _settings_saved("nudges")
 
 
+def _send_test_nudge(request: Request, con: sqlite3.Connection, me) -> str:
+    """Message the admin their own reminder, over their chosen channel,
+    exactly as owners will get it. No alerts_sent rows, so it can be re-sent
+    any number of times. Returns a NUDGE_TEST code: the row says what really
+    happened, never "Saved." when nothing was sent."""
+    if not channels.ready(con, me):
+        if channels.user_channel(me) == "slack" and not (me["slack_member_id"] or "").strip():
+            return "noid"
+        return "notready"
+    base = (dbm.get_setting(con, "public_base_url")
+            or str(request.base_url).rstrip("/"))
+    now = datetime.now(timezone.utc)
+    ok = alerts.compose_and_send_nudge(con, me, base, now)
+    if not ok:
+        ok = alerts.send_direct(con, me, "Test reminder: all your numbers are in. "
+                                         "Nothing is due right now.")
+    return "sent" if ok else "failed"
+
+
 @app.post("/admin/settings/nudge-test")
 def nudge_test(request: Request, user=Depends(require_admin),
                con: sqlite3.Connection = Depends(db_dep)):
-    """Message the current admin their own nudge, over their chosen channel,
-    exactly as DRIs will get it. No alerts_sent rows, so it can be re-sent
-    any number of times."""
-    base = (dbm.get_setting(con, "public_base_url")
-            or str(request.base_url).rstrip("/"))
-    real = _real_actor(request, user)
-    if channels.ready(con, real):
-        now = datetime.now(timezone.utc)
-        if not alerts.compose_and_send_nudge(con, real, base, now):
-            alerts.send_direct(con, real,
-                               "Test nudge: all your numbers are entered - "
-                               "nothing due right now.")
-    return _settings_saved("nudges")
+    me = _real_actor(request, user)
+    code = _send_test_nudge(request, con, me)
+    if _is_htmx(request):
+        return _settings_rows(request, con, user, ("test-reminder",),
+                              saved="", test_result=_nudge_test_text(code, me))
+    return RedirectResponse(f"/admin/settings?test={code}#test-reminder",
+                            status_code=303)
 
 
 @app.post("/admin/settings/slack-test")

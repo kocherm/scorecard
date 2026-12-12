@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from app import auth
 from app import db as dbm
 from app import readiness
-from app.main import SETTINGS_TABS
+from app.main import SETTINGS_ANCHORS
 
 
 @pytest.fixture
@@ -37,40 +37,44 @@ def setting(key):
         return dbm.get_setting(con, key)
 
 
-def test_save_returns_to_the_panel_and_confirms(client):
+def test_save_returns_to_the_row_and_confirms(client):
     r = client.post("/admin/settings/nudges",
                     data={"public_base_url": "https://score.example.com/",
                           "nudge_preset": "mon_tue"}, follow_redirects=False)
     assert r.status_code == 303
-    # Anchor so the browser restores position, query param so the page can say
-    # so, tab because the anchor cannot land on a panel that is not rendered.
-    assert r.headers["location"] == "/admin/settings?tab=notify&saved=nudges#nudges"
+    # Anchor so the browser lands on the row, query param so the page says so.
+    # One page now, so there is no tab to carry.
+    assert r.headers["location"] == "/admin/settings?saved=public-url#public-url"
 
-    page = client.get("/admin/settings?tab=notify&saved=nudges").text
-    assert 'id="nudges"' in page
-    assert page.count("Saved.") == 1, "only the panel that was saved says so"
+    page = client.get("/admin/settings?saved=public-url").text
+    assert 'id="public-url"' in page
+    assert page.count(">Saved<") == 1, "only the row that was saved says so"
 
 
 @pytest.mark.parametrize("path,data,anchor", [
     ("/admin/settings/nudges", {"public_base_url": "https://x.test",
-                                "nudge_preset": "mon"}, "nudges"),
+                                "nudge_preset": "mon"}, "public-url"),
+    ("/admin/settings/nudges", {"nudge_preset": "mon"}, "nudges"),
     ("/admin/settings/nudges-toggle", {}, "nudges"),
     ("/admin/settings/slack", {"slack_bot_token": "xoxb-t"}, "slack"),
-    ("/admin/settings/alerts-toggle", {}, "slack"),
+    ("/admin/settings/alerts-toggle", {}, "late-list"),
     ("/admin/settings/display-months", {"display_months": "3"}, "display-window"),
     ("/admin/settings/goal-band", {}, "goal-band"),
     ("/admin/settings/ceo-view", {}, "ceo-view"),
-    ("/admin/settings/channels", {"telegram_bot_token": "123:abc"}, "channels"),
+    ("/admin/settings/channels", {"telegram_bot_token": "123:abc"}, "telegram"),
+    ("/admin/settings/channels", {"teams_webhook_url": "https://t.example"}, "teams"),
     ("/admin/settings/screensaver-toggle", {}, "screensaver"),
     ("/admin/settings/rotate-display-token", {}, "tv-display"),
+    ("/admin/settings/demo-toggle", {}, "screenshot"),
+    ("/admin/settings/switch/oto", {"on": "1"}, "oto"),
+    ("/admin/settings/ceo-visibility", {"ceo_visibility": "everyone"}, "ceo-visibility"),
 ])
 def test_every_settings_post_anchors_back(client, path, data, anchor):
     r = client.post(path, data=data, follow_redirects=False)
     assert r.status_code == 303
-    tab = SETTINGS_TABS[anchor]
-    assert r.headers["location"] == f"/admin/settings?tab={tab}&saved={anchor}#{anchor}"
-    # And the panel it points at is actually on that tab.
-    assert f'id="{anchor}"' in client.get(f"/admin/settings?tab={tab}").text
+    assert r.headers["location"] == f"/admin/settings?saved={anchor}#{anchor}"
+    # And the row it points at is actually on the page.
+    assert f'id="{anchor}"' in client.get("/admin/settings").text
 
 
 def test_public_base_url_actually_persists(client):
@@ -83,32 +87,50 @@ def test_public_base_url_actually_persists(client):
 
 
 def test_the_warning_shows_only_while_it_is_unset(client):
-    notify = "/admin/settings?tab=notify"
-    assert "Nudges are <strong>off</strong>" in client.get(notify).text
+    """An unset web address is a breakage once reminders are on."""
+    client.post("/admin/settings/switch/nudges", data={"on": "1"})
+    assert "Reminder links need the web address." in client.get("/admin/settings").text
     client.post("/admin/settings/nudges",
                 data={"public_base_url": "https://score.example.com",
                       "nudge_preset": "mon_tue"})
-    assert "Nudges are <strong>off</strong>" not in client.get(notify).text
+    assert "Reminder links need the web address." not in client.get("/admin/settings").text
 
 
-@pytest.mark.parametrize("tab", ["display", "notify", "advanced"])
+@pytest.mark.parametrize("tab", ["", "display", "notify", "advanced"])
 def test_a_plain_page_load_confirms_nothing(client, tab):
-    assert "Saved." not in client.get(f"/admin/settings?tab={tab}").text
+    assert ">Saved<" not in client.get(f"/admin/settings?tab={tab}").text
 
 
-def test_every_panel_lives_on_exactly_one_tab(client):
-    """A panel rendered under no tab is unreachable; one rendered under two
-    would take a "Saved." flash it did not earn."""
-    pages = {t: client.get(f"/admin/settings?tab={t}").text
-             for t in ("display", "notify", "advanced")}
-    for panel, tab in SETTINGS_TABS.items():
-        on = [t for t, body in pages.items() if f'id="{panel}"' in body]
-        assert on == [tab], f"{panel} rendered on {on}, expected [{tab}]"
+def test_every_anchor_is_rendered_exactly_once(client):
+    """A row rendered nowhere is unreachable; one rendered twice would take a
+    "Saved" it did not earn and break every #anchor link to it."""
+    body = client.get("/admin/settings").text
+    for anchor in SETTINGS_ANCHORS:
+        assert body.count(f'id="{anchor}"') == 1, anchor
 
 
-def test_an_unknown_tab_falls_back_rather_than_rendering_nothing(client):
-    body = client.get("/admin/settings?tab=nonsense").text
-    assert 'id="tv-display"' in body
+@pytest.mark.parametrize("tab,anchor", [("display", "g-tv"), ("notify", "g-rem"),
+                                        ("advanced", "g-shot")])
+def test_old_tab_links_land_on_their_group(client, tab, anchor):
+    body = client.get(f"/admin/settings?tab={tab}").text
+    assert f'id="old-tab" data-anchor="{anchor}"' in body
+    assert 'id="old-tab"' not in client.get("/admin/settings?tab=nonsense").text
+
+
+def test_saving_one_channel_keeps_the_others(client):
+    """Each channel is its own form now; saving Teams must not blank the
+    Telegram token it never sent."""
+    client.post("/admin/settings/channels", data={"telegram_bot_token": "123:abc"})
+    client.post("/admin/settings/channels", data={"teams_webhook_url": "https://t.example"})
+    assert setting("telegram_bot_token") == "123:abc"
+    assert setting("teams_webhook_url") == "https://t.example"
+
+
+def test_saving_the_schedule_keeps_the_address(client):
+    client.post("/admin/settings/nudges", data={"public_base_url": "https://s.example"})
+    client.post("/admin/settings/nudges", data={"nudge_preset": "tue"})
+    assert setting("public_base_url") == "https://s.example"
+    assert setting("nudge_preset") == "tue"
 
 
 def test_more_channels_actually_saves(client):

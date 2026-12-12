@@ -108,4 +108,4 @@ def test_settings_toggle_and_save(env):
     with dbm.get_db() as con:
         assert dbm.get_setting(con, "screensaver_enabled") == "0"
     page = env.get("/admin/settings")
-    assert "Night screensaver" in page.text
+    assert "Dark screen at night" in page.text

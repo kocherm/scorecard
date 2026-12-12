@@ -31,10 +31,10 @@
       </select>
     </div>
     <div>
-      <label for="f-source">Written by</label>
+      <label for="f-source">Entered by</label>
       <select name="source" id="f-source">
-        <option value="">anything</option>
-        {% for key, label in [('manual', 'a person'), ('api', 'the API'), ('slack', 'Slack')] %}
+        <option value="">any way</option>
+        {% for key, label in sources.items() %}
         <option value="{{ key }}" {% if source == key %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
@@ -54,7 +54,7 @@
   <table class="list">
     <tr><th>When</th><th>Metric</th><th>Week</th><th>Change</th>
       <th title="Edits made while viewing as someone else are attributed to the real admin">By</th>
-      <th>Via</th>
+      <th>Entered</th>
       <th title="Written after that week's Wednesday 8am staleness deadline">Late?</th></tr>
     {% for i in items %}
     <tr>
@@ -70,8 +70,8 @@
       <td>{{ i.by }}</td>
       {# The two rows anyone is ever hunting for should not be the same grey as
          everything else. #}
-      <td><span class="chip src-{{ i.source }}">{{ i.source }}</span></td>
-      <td>{% if i.late %}<span class="chip warn-late">LATE</span>{% endif %}</td>
+      <td><span class="chip src-{{ i.source }}">{{ i.source_label }}</span></td>
+      <td>{% if i.late %}<span class="chip warn-late">Late</span>{% endif %}</td>
     </tr>
     {% endfor %}
   </table>

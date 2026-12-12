@@ -1,0 +1,8 @@
+{# The My numbers count, one markup for the page and for out-of-band swaps.
+   Always rendered (hidden at zero) so a save on another page always has an
+   element to replace. The nav is ONE element - a rail on a computer, the
+   bottom tab bar on a phone - so there is one copy, carrying both the id
+   and the class (other pages' swaps may target either). #}
+{% macro mynumbers_badge(n, oob=false) -%}
+<span class="nav-badge nav-badge-mynumbers" id="nav-badge-mynumbers"{% if oob %} hx-swap-oob="true"{% endif %}{% if not n %} hidden{% endif %}>{{ n or '' }}</span>
+{%- endmacro %}

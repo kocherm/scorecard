@@ -62,7 +62,9 @@ def test_login_lands_on_checkin_when_numbers_are_missing(env):
     assert "Eddie Calls" in r.text and "Eddie Client" in r.text
     assert "Boss Metric" not in r.text          # only own metrics
     assert "is-missing" in r.text               # missing emphasis
-    assert "0</b> of 2 entered" in r.text       # progress counter
+    assert "0</b> of 2 in" in r.text            # progress counter
+    assert "Due: week of " in r.text            # the due tab, plain words
+    assert "Q4-W" not in r.text and "Q1-W" not in r.text   # no week codes
 
 
 def test_save_due_and_status_then_login_goes_home(env):
@@ -92,10 +94,49 @@ def test_human_number_forms_are_accepted(env):
                   .fetchone()["value_numeric"] == 1500.0
 
 
-def test_bad_input_and_future_week_rejected(env):
+def test_bad_value_answers_200_keeps_the_text_and_saves_nothing(env):
+    """htmx does not swap a 4xx: a 422 was a box that silently kept "12 posts"
+    and saved nothing. The row comes back in place, text kept, red box, and
+    the plain instruction under it - the quick editor's rule."""
     client = env
     login(client)
-    assert client.post(f"/checkin/1/{due_week()}", data={"value": "twelve"}).status_code == 422
+    r = client.post(f"/checkin/1/{due_week()}", data={"value": "12 posts"})
+    assert r.status_code == 200
+    assert 'id="ck-1"' in r.text
+    assert 'value="12 posts"' in r.text                 # typed text kept
+    assert "is-bad" in r.text and 'aria-invalid="true"' in r.text
+    assert "Type just the number, like 12" in r.text
+    assert "hx-swap-oob" not in r.text                  # nothing else moved
+    with dbm.get_db() as con:
+        assert con.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 0
+        assert con.execute("SELECT COUNT(*) c FROM entry_audit").fetchone()["c"] == 0
+
+
+def test_percent_and_money_forms_still_save(env):
+    client = env
+    login(client)
+    r = client.post(f"/checkin/1/{due_week()}", data={"value": "12%"})
+    assert r.status_code == 200 and "Type just the number" not in r.text
+    with dbm.get_db() as con:
+        assert con.execute("SELECT value_numeric FROM entries WHERE metric_id=1")\
+                  .fetchone()["value_numeric"] == 12.0
+
+
+def test_cannot_save_someone_elses_metric(env):
+    """The save used to land BEFORE the route noticed the metric was not
+    yours. A Slack-link session writes through here, so: yours only."""
+    client = env
+    login(client)
+    r = client.post(f"/checkin/3/{due_week()}", data={"value": "9"})
+    assert r.status_code == 403
+    with dbm.get_db() as con:
+        assert con.execute("SELECT COUNT(*) c FROM entries WHERE metric_id=3")\
+                  .fetchone()["c"] == 0
+
+
+def test_future_week_rejected(env):
+    client = env
+    login(client)
     future = (wk.parse_week(cur_week()) + timedelta(days=7)).isoformat()
     assert client.post(f"/checkin/1/{future}", data={"value": "3"}).status_code == 422
 
@@ -110,10 +151,15 @@ def test_viewer_is_403_and_never_redirected(env):
 def test_nav_badge_counts_missing(env):
     client = env
     login(client)
-    assert "nav-badge" in client.get("/").text
+    # The badge element is always there (so a save can swap it by id); it is
+    # hidden, and empty, once nothing is missing.
+    badge = 'id="nav-badge-mynumbers"'
+    page = client.get("/").text
+    assert badge in page and f'{badge}>2<' in page
     client.post(f"/checkin/1/{due_week()}", data={"value": "5"})
     client.post(f"/checkin/2/{due_week()}", data={"value": "G"})
-    assert "nav-badge" not in client.get("/").text
+    page = client.get("/").text
+    assert f'{badge} hidden' in page
 
 
 def test_backfill_lives_on_the_catch_up_page_not_the_weekly_one(env):
@@ -125,11 +171,16 @@ def test_backfill_lives_on_the_catch_up_page_not_the_weekly_one(env):
 
     weekly = client.get("/checkin").text
     assert gap not in weekly                    # not offered on the weekly page
-    assert "catch up" in weekly                 # but the way there is
+    assert "older numbers are late. Add them" in weekly   # but the way there is
 
     cu = client.get("/checkin/catch-up").text
-    assert f"v:1:{gap}" in cu and "Eddie Calls" in cu
+    assert "Fill in the empty boxes." in cu
+    assert f"v:1:{gap}" in cu and "Eddie Calls" in cu   # the full matrix, folded
+    assert "Show all weeks" in cu
+    assert f'id="cu-1-{gap}"' in cu                # and one row per empty box
     assert "Boss Metric" not in cu              # still DRI-scoped
+    for word in ("audit trail", "display window", "Q4-W", "Q1-W"):
+        assert word not in cu
 
 
 def test_catchup_saves_changed_cells_with_audit(env):
@@ -201,8 +252,9 @@ def test_saving_swaps_the_row_and_the_counter_together(env):
     r = client.post(f"/checkin/1/{due_week()}", data={"value": "12"})
     assert r.status_code == 200
     assert 'id="ck-1"' in r.text                       # the row
-    assert 'hx-swap-oob="true"' in r.text               # the counter, out of band
-    assert "1</b> of 2 entered" in r.text
+    assert 'id="ck-top" hx-swap-oob' in r.text          # the counter, out of band
+    assert "1</b> of 2 in" in r.text
+    assert "You&rsquo;re done" not in r.text
 
 
 def test_correction_keeps_old_value_in_the_audit_trail(env):
@@ -219,19 +271,149 @@ def test_correction_keeps_old_value_in_the_audit_trail(env):
     assert audits[1]["old_numeric"] == 12.0 and audits[1]["new_numeric"] == 15.0
 
 
-def test_demo_mode_isolates_checkin_and_suppresses_redirect(env):
+def test_demo_mode_suppresses_login_redirect(env):
     client = env
     with dbm.get_db() as con:
         dbm.set_setting(con, "display_demo_data", "1")
     r = login(client)
-    assert not str(r.url).endswith("/checkin")  # redirect suppressed in demo
-    before = dbm.connect().execute("SELECT COUNT(*) c FROM entries").fetchone()["c"]
-    # a demo metric id (conversations=1 exists in demo db too); save goes to demo.db
+    # Screenshot mode only changes what the Board and TV show: real numbers
+    # are still missing, so sign-in still lands on My numbers.
+    assert r.url.path == "/checkin"
+
+
+def test_screenshot_mode_never_captures_real_input(env):
+    """Screenshot mode changes what the Board and TV SHOW. My numbers and
+    catch-up read and write the REAL db while it is on: the nudge keeps
+    asking for the real number, and the demo copy is thrown away."""
+    from app import features
+    client = env
+    with dbm.get_db() as con:
+        features.set_screenshot_mode(con, True, datetime.now(timezone.utc))
+    login(client)
+    page = client.get("/checkin").text
+    assert "Eddie Calls" in page                 # the real metrics, not demo ones
     r = client.post(f"/checkin/1/{due_week()}", data={"value": "777"})
     assert r.status_code == 200
-    after = dbm.connect().execute("SELECT COUNT(*) c FROM entries").fetchone()["c"]
-    assert after == before                       # real DB untouched
-    with dbm.connect(str(demo.demo_path())) as dcon:
-        row = dcon.execute("SELECT value_numeric FROM entries WHERE metric_id=1 AND week_start=?",
-                           (due_week(),)).fetchone()
-    assert row["value_numeric"] == 777.0
+    with dbm.get_db() as con:
+        row = con.execute("SELECT value_numeric FROM entries WHERE metric_id=1 "
+                          "AND week_start=?", (due_week(),)).fetchone()
+    assert row["value_numeric"] == 777.0         # real DB written
+    if demo.demo_path().exists():
+        with dbm.connect(str(demo.demo_path())) as dcon:
+            assert dcon.execute(
+                "SELECT COUNT(*) c FROM entries WHERE metric_id=1 AND week_start=? "
+                "AND value_numeric=777", (due_week(),)).fetchone()["c"] == 0
+
+    gap = (wk.parse_week(due_week()) - timedelta(days=14)).isoformat()
+    cu = client.get("/checkin/catch-up").text
+    assert "Eddie Calls" in cu
+    r = client.post(f"/checkin/1/{gap}", data={"value": "5", "view": "catchup"})
+    assert r.status_code == 200 and f'id="cu-1-{gap}"' in r.text
+    with dbm.get_db() as con:
+        assert con.execute("SELECT value_numeric FROM entries WHERE metric_id=1 "
+                           "AND week_start=?", (gap,)).fetchone()["value_numeric"] == 5.0
+
+
+def test_last_number_shows_done_and_updates_the_nav_badge(env):
+    client = env
+    login(client)
+    r = client.post(f"/checkin/1/{due_week()}", data={"value": "4"})
+    assert 'id="nav-badge-mynumbers"' in r.text and ">1</span>" in r.text
+    assert "You&rsquo;re done" not in r.text
+    r = client.post(f"/checkin/2/{due_week()}", data={"value": "G"})
+    due = wk.parse_week(due_week())
+    assert f"All 2 in. You&rsquo;re done for {due:%b %-d}." in r.text
+    assert 'href="/">See the board' in r.text
+    # Badge: zero, still present (so the next save can find it), hidden.
+    assert '<span id="nav-badge-mynumbers" class="nav-badge" hx-swap-oob="true" hidden></span>' in r.text
+    assert "add early" in r.text                  # the links under the list, OOB
+    # A reload reads the finished week back, with a Change button per number.
+    page = client.get("/checkin").text
+    assert "You&rsquo;re done for" in page and "is-summary" in page
+    assert 'aria-label="Change Eddie Calls"' in page
+    assert "ck-donebtn" not in page
+
+
+def test_early_tab_points_back_at_the_due_week(env):
+    client = env
+    login(client)
+    due = wk.parse_week(due_week())
+    early = client.get(f"/checkin?week={cur_week()}").text
+    assert "This week <span>(not over yet)</span>" in early
+    assert f"{due:%b %-d} still needs 2 numbers. Do those first" in early
+    client.post(f"/checkin/1/{due_week()}", data={"value": "4"})
+    client.post(f"/checkin/2/{due_week()}", data={"value": "G"})
+    early = client.get(f"/checkin?week={cur_week()}").text
+    assert "still needs" not in early
+    assert f"Done: week of {due:%b %-d}" in early
+
+
+def test_phone_rows_have_no_links_no_enter_hint_and_a_done_button(env):
+    client = env
+    login(client)
+    page = client.get("/checkin").text
+    assert 'href="/m/1"' not in page              # names are not links here
+    assert "<kbd>" not in page
+    assert "Each number saves when you move to the next box." in page
+    assert 'type="button" class="btn ck-donebtn" data-ck-done' in page
+    assert "<form" not in page.split("data-ck-done")[0].rsplit("ck-actions", 1)[1]
+    assert ">Green</button>" in page and ">Red</button>" in page
+
+
+def test_context_line_says_week_before_and_goal(env):
+    client = env
+    login(client)
+    due = wk.parse_week(due_week())
+    prev = (due - timedelta(days=7)).isoformat()
+    y, q = wk.quarter_of(due)
+    with dbm.get_db() as con:
+        con.execute("INSERT INTO targets (metric_id, year, quarter, baseline_value, "
+                    "stretch_value) VALUES (1, ?, ?, 6, 6)", (y, q))
+        dbm.upsert_entry(con, 1, wk.parse_week(prev), value_numeric=7,
+                         source="manual", user_id=2)
+    page = client.get("/checkin").text
+    assert "<span>Week before 7</span> &middot; <span>Goal 6</span>" in page
+
+
+def test_owning_nothing_says_ask_your_admin(env):
+    client = env
+    with dbm.get_db() as con:
+        con.execute("UPDATE metrics SET dri_user_id = 1")
+    login(client)
+    page = client.get("/checkin").text
+    assert "No numbers are yours yet. Ask your admin to give you some." in page
+    assert "DRI" not in page and "Admin &rarr;" not in page
+
+
+def test_catchup_matrix_keeps_typed_values_on_error(env):
+    client = env
+    login(client)
+    gap = (wk.parse_week(due_week()) - timedelta(days=14)).isoformat()
+    older = (wk.parse_week(due_week()) - timedelta(days=21)).isoformat()
+    r = client.post("/checkin/catch-up", data={
+        f"v:1:{gap}": "about 200", f"o:1:{gap}": "",
+        f"v:1:{older}": "8", f"o:1:{older}": "",
+    }, follow_redirects=False)
+    assert r.status_code == 200
+    assert 'value="about 200"' in r.text          # typed text kept
+    assert "just a number, like 12" in r.text
+    with dbm.get_db() as con:
+        got = {row["week_start"]: row["value_numeric"] for row in con.execute(
+            "SELECT week_start, value_numeric FROM entries WHERE metric_id=1")}
+    assert got == {older: 8.0}                     # the good box saved
+
+
+def test_catchup_box_saves_on_its_own_and_keeps_bad_text(env):
+    client = env
+    login(client)
+    gap = (wk.parse_week(due_week()) - timedelta(days=14)).isoformat()
+    r = client.post(f"/checkin/1/{gap}", data={"value": "1.5k", "view": "catchup"})
+    assert r.status_code == 200
+    assert f'id="cu-1-{gap}"' in r.text and 'value="1.5k"' in r.text
+    assert "Type just the number, like 12" in r.text
+    assert 'name="view" value="catchup"' in r.text   # the next try stays a catch-up row
+    with dbm.get_db() as con:
+        assert con.execute("SELECT COUNT(*) c FROM entries").fetchone()["c"] == 0
+    r = client.post(f"/checkin/1/{gap}", data={"value": "$1,500", "view": "catchup"})
+    assert r.status_code == 200 and "Type just the number" not in r.text
+    assert 'aria-label="Saved"' in r.text

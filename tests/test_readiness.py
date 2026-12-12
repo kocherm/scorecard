@@ -104,8 +104,10 @@ def test_a_bare_database_reads_as_a_setup_list(bare):
     assert s["channel_coverage"] == "blocked"
     assert s["display_token"] == "blocked"
     assert s["public_base_url"] == "warn"   # nudges are off, so nothing is lost
-    assert s["signing_secret"] == "warn"
-    assert s["api_tokens"] == "warn"
+    # Optional and unused reads grey "Not used", not amber.
+    assert s["signing_secret"] == "off"
+    assert s["api_tokens"] == "off"
+    assert s["nudges_enabled"] == "off"
     assert "ok" not in s.values(), "nothing is configured; nothing should read ok"
 
 

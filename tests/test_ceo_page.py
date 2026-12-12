@@ -22,6 +22,8 @@ def env(tmp_path, monkeypatch):
 
     with dbm.get_db() as con:
         dbm.init_db(con)
+        # /ceo is admins-only by default; these tests are about the page itself.
+        dbm.set_setting(con, "ceo_visibility", "everyone")
         dbm.set_setting(con, "display_token", "tok")
         con.execute("INSERT INTO sections (id, name, sort_order, is_enabled) VALUES (1,'Sales',0,1)")
         con.execute("INSERT INTO sections (id, name, sort_order, is_enabled) VALUES (2,'Money',1,0)")
@@ -69,7 +71,7 @@ def test_everyone_who_sees_the_board_gets_the_page_and_the_sidebar_entry(env):
     for uid in (1, 2, 3):
         html = env(uid).get("/ceo").text
         assert "<h1>CEO metrics</h1>" in html
-        assert 'href="/ceo" class="nav-item active"' in html
+        assert 'href="/ceo" class="nav-item nav-desk active"' in html
     assert 'href="/ceo" class="nav-item' in env(3).get("/").text
 
 
@@ -122,3 +124,52 @@ def test_show_on_tv_pins_the_view_even_when_it_is_not_in_the_rotation(env):
     assert r.headers["location"] == "/display?token=tok&view=ceo"
     assert lan.get("/tv", params={"view": "nope"},
                  follow_redirects=False).headers["location"] == "/display?token=tok"
+
+
+# ------------------------------------------------------- the UX rework (D)
+def test_the_pencil_opens_the_week_the_tile_shows(env):
+    html = env(2).get("/ceo").text
+    pid = env.ids["Profit"]
+    assert f'hx-get="/quick/{pid}?origin=ceo&amp;week={CLOSED.isoformat()}"' in html
+    # A tile reading THIS week's number opens this week.
+    cur = wk.current_week(NOW).isoformat()
+    with dbm.get_db() as con:
+        con.execute("""INSERT INTO entries (metric_id, week_start, value_numeric, source,
+                       entered_by_user_id) VALUES (?,?,5,'manual',1)""",
+                    (env.ids["New leads"], cur))
+    html = env(2).get("/ceo").text
+    assert f'/quick/{env.ids["New leads"]}?origin=ceo&amp;week={cur}' in html
+
+
+def test_a_save_from_the_page_says_what_was_saved_once(env):
+    c = env(2)
+    pid = env.ids["Profit"]
+    c.post(f"/quick/{pid}/{CLOSED.isoformat()}", data={"value": "3500", "origin": "ceo"})
+    page = c.get("/ceo").text
+    assert f"Saved: Profit $3,500 for week of {CLOSED.strftime('%b %-d')}" in page
+    assert "Saved: Profit" not in c.get("/ceo").text           # a one-shot
+
+
+def test_plain_words_and_no_plumbing_notes(env):
+    html = env(1).get("/ceo").text
+    assert "Cost to win a customer" in html and ">CAC<" not in html
+    assert "Seven numbers, read as one story" not in html       # the lede is gone
+    assert "Not in the TV rotation" not in html
+    assert "Per year" in html and "Annualized" not in html
+    assert "Q4-W" not in html and "Q1-W" not in html
+
+
+def test_show_on_tv_is_for_admins(env):
+    assert "Show on TV" in env(1).get("/ceo").text
+    assert "Show on TV" not in env(2).get("/ceo").text
+
+
+def test_an_empty_hidden_tile_is_not_asked_for_not_a_face(env):
+    """Revenue etc. sit in a hidden section: no nudge ever asks for them, so an
+    empty one must not wear its owner's initials as if someone were late."""
+    with dbm.get_db() as con:
+        con.execute("DELETE FROM entries WHERE metric_id = ?", (env.ids["Profit"],))
+        con.execute("DELETE FROM entries WHERE metric_id = ?", (env.ids["New leads"],))
+    html = env(1).get("/ceo").text
+    assert "Not asked for yet" in html      # Profit: hidden section
+    assert "Not in yet" in html             # New leads: a visible section

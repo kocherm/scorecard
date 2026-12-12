@@ -166,7 +166,7 @@ def test_an_explicit_slot_wins_and_a_dangling_one_is_stored_as_auto(env):
                  data={"slot_revenue": str(b), "slot_leads": "999"},
                  follow_redirects=False)
     assert r.status_code == 303
-    assert r.headers["location"] == "/admin/settings?tab=display&saved=ceo-view#ceo-view"
+    assert r.headers["location"] == "/admin/settings?saved=ceo-view#ceo-view"
     assert setting("ceo_slot_revenue") == str(b)
     assert setting("ceo_slot_leads") == ""
     with dbm.get_db() as con:
@@ -181,7 +181,7 @@ def test_the_view_stays_out_of_the_rotation_until_a_slot_is_mapped(env):
     with dbm.get_db() as con:
         dbm.set_setting(con, "display_views", "ceo")
         dbm.set_setting(con, "display_rotate_seconds", "30")
-    assert "Company Scorecard" in body(env)
+    assert 'class="b-cols' in body(env)
     assert "Growth engine" not in body(env, view="ceo")
 
 
@@ -219,7 +219,7 @@ def test_the_view_shows_the_seven_with_ratios_derived_at_render_time(env):
     assert "30% margin" in html                             # 6000 / 20000
     assert "92%" in html                                    # the % unit formats
     assert "on budget" in html                          # expenses under target
-    assert "of target" in html
+    assert "of goal" in html
     assert 'class="vc-num yellow"' in html                  # conversions 8 vs 10
     assert "Not tracked" not in html
     assert "Ada" in html                                    # the owner, on every tile
@@ -243,15 +243,33 @@ def test_ratios_never_mix_weeks(env):
     assert "$2,500" in html and "per new customer" in html  # revenue & conversions still agree
 
 
-def test_an_unmapped_slot_is_a_hint_on_a_live_board(env):
+def test_an_unmapped_slot_is_a_quiet_dash_never_setup_text(env):
+    """The TV is not a settings page: an unmapped tile shows its name and a
+    dash, never "Map a metric in Admin..."."""
     with dbm.get_db() as con:
-        rid = add_metric(con, "Revenue")
-        enter(con, rid, closed(), 1000)
+        for name, v in (("Revenue", 1000), ("Expenses", 700), ("Leads", 40),
+                        ("Profit", 300)):
+            enter(con, add_metric(con, name), closed(), v)
         dbm.set_setting(con, "display_views", "ceo")
     html = body(env, view="ceo")
-    assert "CEO metrics" in html
-    assert html.count("Not tracked") == 6
+    assert "CEO metrics" in html and "Growth engine" in html
+    assert "Not tracked" not in html and "Map a metric" not in html
+    assert "draw here as one picture" not in html
     assert "$1,000" in html
+
+
+def test_the_view_needs_four_numbers_before_it_shows(env):
+    """Three of seven is a setup screen: a pin or the rotation falls back to
+    the board until a fourth tile has a number."""
+    with dbm.get_db() as con:
+        for name, v in (("Revenue", 1000), ("Expenses", 700), ("Leads", 40)):
+            enter(con, add_metric(con, name), closed(), v)
+        dbm.set_setting(con, "display_views", "ceo")
+        dbm.set_setting(con, "display_rotate_seconds", "30")
+    assert "Growth engine" not in body(env, view="ceo")
+    with dbm.get_db() as con:
+        enter(con, add_metric(con, "Profit"), closed(), 300)
+    assert "Growth engine" in body(env, view="ceo")
 
 
 def test_the_settings_panel_lists_every_slot_with_its_detected_metric(env):

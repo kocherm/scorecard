@@ -120,7 +120,7 @@ def test_one_dm_per_person_not_one_per_metric(env, slack):
     assert [d["channel"] for d in dms] == ["U2", "U3"]
     dana = dms[0]["text"]
     assert dana.count("Metric") == 4, "Dana's four metrics belong in one message"
-    assert "Update your numbers here" in dana, "the DM carries the magic link"
+    assert "|Add my numbers>" in dana, "the DM carries the magic link"
 
 
 def test_a_rerun_appends_to_the_thread_instead_of_announcing_twice(env, slack):
@@ -213,7 +213,7 @@ def test_a_week_one_red_stays_in_the_dm(env, slack):
     assert alerts.red_sweep(NOW) == 1
     assert _channel_posts(slack) == [], "a first red must not reach the channel"
     assert [d["channel"] for d in _dms(slack)] == ["U2"]
-    assert "1-3-1" in _dms(slack)[0]["text"]
+    assert "went red last week" in _dms(slack)[0]["text"]
 
 
 def test_week_two_and_three_reds_reach_the_channel_in_one_reply(env, slack):
@@ -263,8 +263,8 @@ def test_the_wednesday_dm_reads_as_the_third_ask(env, slack):
     ask's words is how an escalation stops reading like one."""
     alerts.stale_sweep(NOW)
     text = _dms(slack)[0]["text"]
-    assert "overdue" in text and "due Monday" in text
-    assert "check-in: your numbers" not in text
+    assert text.startswith("These are late. They were due Monday.")
+    assert "check-in" not in text and "Q3-" not in text
 
 
 def test_an_unowned_metric_is_named_unassigned_everywhere(env, slack):
@@ -287,4 +287,4 @@ def test_an_escalation_follows_the_roll_up_to_the_same_channel(env, slack):
     alerts.summary_sweep(NOW)
     alerts.red_sweep(NOW)
     assert _channel_posts(slack) == []
-    assert any("Metric 1" in w and "RED" in w for w in slack.webhooks)
+    assert any("Metric 1" in w and "weeks in a row" in w for w in slack.webhooks)

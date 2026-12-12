@@ -51,10 +51,16 @@ def test_magic_link_is_multi_use_within_expiry(env):
 def test_bad_or_expired_token_goes_to_login(env):
     client = TestClient(env)
     r = client.get("/checkin", params={"t": "garbage"})
-    assert str(r.url).endswith("/login")
+    assert r.url.path == "/login"
     expired = mint(days=-1)
     r = TestClient(env).get("/checkin", params={"t": expired})
-    assert str(r.url).endswith("/login")
+    assert r.url.path == "/login"
+    assert r.url.params["why"] == "expired"
+    assert "That link is too old" in r.text
+    # The destination survives the bounce, so signing in lands there.
+    r = TestClient(env).get("/checkin", params={"t": expired, "next": "/m/1"},
+                            follow_redirects=False)
+    assert r.headers["location"] == "/login?why=expired&next=%2Fm%2F1"
 
 
 def test_deactivated_user_link_is_dead(env):
@@ -62,7 +68,7 @@ def test_deactivated_user_link_is_dead(env):
     with dbm.get_db() as con:
         con.execute("UPDATE users SET is_active = 0 WHERE id = 2")
     r = TestClient(env).get("/checkin", params={"t": token})
-    assert str(r.url).endswith("/login")
+    assert r.url.path == "/login"
 
 
 def test_consume_stamps_last_used(env):

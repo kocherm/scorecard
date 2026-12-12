@@ -147,16 +147,16 @@ def _td(html, mid, week):
 def test_red_cell_says_what_it_was_compared_with_and_the_streak(env):
     html = env().get("/").text
     td = _td(html, 1, D)
-    hint = "3 vs target 10 (30%) · red · week 2 red in a row"
+    hint = "3 vs goal 10 (30%) · red · red 2 weeks in a row"
     assert f'title="{hint}"' in td
-    assert f'aria-label="Calls, {wk.quarter_label(D)}: {hint}"' in td
+    assert f'aria-label="Calls, week of {D.strftime("%b")} {D.day}: {hint}"' in td
     assert "first red week" in _td(html, 1, PREV)
 
 
 def test_status_cell_just_says_the_status(env):
     td = _td(env().get("/").text, 2, D)
     assert "status set to red by the owner · first red week" in td
-    assert "vs target" not in td
+    assert "vs goal" not in td
 
 
 def test_export_links_are_on_the_board_and_the_metric_page(env):
@@ -246,5 +246,5 @@ def test_a_viewer_can_export_and_an_anonymous_visitor_cannot(env):
     assert env(3).get("/m/1.csv").status_code == 200
     for path in ("/export.csv", "/m/1.csv"):
         r = env(None).get(path, follow_redirects=False)
-        assert r.status_code == 303 and r.headers["location"] == "/login"
+        assert r.status_code == 303 and r.headers["location"].split("?")[0] == "/login"
         assert "text/csv" not in r.headers.get("content-type", "")
