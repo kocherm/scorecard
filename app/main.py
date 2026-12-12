@@ -2152,7 +2152,7 @@ def send_reset_link(uid: int, request: Request, user=Depends(require_admin),
         return _users_page(
             request, con, user, flash_kind="err",
             flash=f"{target['display_name']} {detail}. Use Reset password "
-                  "instead, or check Admin > Setup & status.")
+                  "instead, or check Admin › Status.")
     return _users_page(
         request, con, user, flash_kind="ok",
         flash=f"Reset link sent to {target['display_name']} over "
