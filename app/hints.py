@@ -30,7 +30,7 @@ def _numeric(row: Row, cell: Cell) -> str:
     v = cell.raw
     show = lambda x: fmt_value("numeric", row.unit, x)  # noqa: E731
     if cell.target is None:
-        return f"{show(v)} - no target this quarter"
+        return f"{show(v)} - no goal this quarter"
     target = cell.target
     paced = (cell.is_current and cell.pace is not None
              and sc.is_paced(sc.MetricInfo(row.metric_id, "numeric", row.direction,
@@ -38,18 +38,18 @@ def _numeric(row: Row, cell: Cell) -> str:
     if paced:
         due = target * cell.pace
         if due <= 0:
-            return f"{show(v)} so far - nothing due until Tuesday (target {show(target)})"
+            return f"{show(v)} so far - nothing due until Tuesday (goal {show(target)})"
         pct = round(v / due * 100)
         return (f"{show(v)} vs {show(due)} due so far ({pct}% of pace, "
-                f"week target {show(target)})")
+                f"week goal {show(target)})")
     if row.direction == "down":
         if v <= target:
-            return f"{show(v)} vs target {show(target)}, lower is better (within target)"
+            return f"{show(v)} vs goal {show(target)}, lower is better (within goal)"
         over = round((v / target - 1) * 100) if target > 0 else None
         tail = f" ({over}% over)" if over is not None else ""
-        return f"{show(v)} vs target {show(target)}, lower is better{tail}"
+        return f"{show(v)} vs goal {show(target)}, lower is better{tail}"
     pct = round(v / target * 100) if target > 0 else None
-    return f"{show(v)} vs target {show(target)}" + (f" ({pct}%)" if pct is not None else "")
+    return f"{show(v)} vs goal {show(target)}" + (f" ({pct}%)" if pct is not None else "")
 
 
 def cell_hint(row: Row, cell: Cell, last_closed: date) -> str:
@@ -59,9 +59,9 @@ def cell_hint(row: Row, cell: Cell, last_closed: date) -> str:
     if st == sc.CellState.NA:
         return ""
     if st == sc.CellState.PENDING:
-        return "no number yet"
+        return "not in yet"
     if st == sc.CellState.STALE:
-        return "no number - past the Wednesday deadline"
+        return "late - past the Wednesday 8am deadline"
     if row.metric_type == "status":
         parts = [f"status set to {_STATUS_WORD.get(cell.raw, cell.raw)} by the owner"]
     elif row.metric_type == "binary":
@@ -72,7 +72,7 @@ def cell_hint(row: Row, cell: Cell, last_closed: date) -> str:
         parts = [_numeric(row, cell), st.value]
     n = _streak(row, cell, last_closed)
     if n >= 2:
-        parts.append(f"week {n} red in a row")
+        parts.append(f"red {n} weeks in a row")
     elif n == 1:
         parts.append("first red week")
     return " · ".join(parts)

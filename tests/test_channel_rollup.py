@@ -287,4 +287,4 @@ def test_an_escalation_follows_the_roll_up_to_the_same_channel(env, slack):
     alerts.summary_sweep(NOW)
     alerts.red_sweep(NOW)
     assert _channel_posts(slack) == []
-    assert any("Metric 1" in w and "RED" in w for w in slack.webhooks)
+    assert any("Metric 1" in w and "weeks in a row" in w for w in slack.webhooks)

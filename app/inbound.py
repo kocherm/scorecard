@@ -105,7 +105,7 @@ async def twilio_webhook(request: Request):
                 break
         if u is None:
             return _twiml("This number is not linked to a scorecard user - "
-                          "ask your admin to add it on the Users page.")
+                          "ask your admin to add it on the People page.")
         resp = build_reply_response(con, u, text, source=source,
                                     now=datetime.now(timezone.utc))
     return _twiml(resp or "OK")

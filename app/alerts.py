@@ -48,11 +48,23 @@ log = logging.getLogger("scorecard.alerts")
 
 RED_ALERT_TYPES = {1: "red_week1", 2: "red_week2", 3: "red_week3"}
 
+# What the channel thread says to do at each rung. Plain words, and no 1-3-1
+# unless the instance turned it on (features.oto_enabled); see ladder_text().
 LADDER_TEXT = {
-    1: "Week 1 red: bring a 1-3-1 (one problem, three options, one recommendation) to the weekly sync. File it on the scorecard.",
-    2: "Week 2 red on the same metric: 15-minute 1:1 this week, outside the sync.",
-    3: "Week 3+ red: structural conversation. Something about this number's ownership or approach needs to change.",
+    1: "Write a 1-3-1 (1 problem, 3 ideas, your pick) before the team meeting.",
+    2: "Book a 15-minute talk this week.",
+    3: "Time for a bigger talk about how this number is run.",
 }
+LADDER_TEXT_NO_OTO = {
+    1: "Look at why before the team meeting.",
+    2: "Book a 15-minute talk this week.",
+    3: "Time for a bigger talk about how this number is run.",
+}
+
+
+def ladder_text(con, level: int) -> str:
+    table = LADDER_TEXT if features.oto_enabled(con) else LADDER_TEXT_NO_OTO
+    return table[min(level, 3)]
 
 # The first red is one person's homework and stays in their DM. Weeks 2 and 3
 # are the ones the team has to arrange something about, so those reach the
@@ -639,9 +651,9 @@ def red_sweep(now: datetime | None = None) -> int:
         if escalated:
             channel_ok = reply_under(
                 con, week, "summary", f"Escalating in {label}:\n" + "\n".join(
-                    f"- \"{row.name}\" is RED for week {row.red_streak} in a "
-                    f"row. DRI: {row.dri_name if row.dri_user_id else UNOWNED}. "
-                    f"{LADDER_TEXT[level]}" for row, level in escalated))
+                    f"- \"{row.name}\" is red {row.red_streak} weeks in a "
+                    f"row. Owner: {row.dri_name if row.dri_user_id else UNOWNED}. "
+                    f"{ladder_text(con, level)}" for row, level in escalated))
             if channel_ok:
                 delivered.update(row.metric_id for row, _ in escalated)
 
