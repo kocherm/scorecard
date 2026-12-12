@@ -10,16 +10,17 @@
 </head>
 <body class="{% block bodyclass %}{% endblock %}">
 {% from "_icons.html" import icon %}
+{# Admin subnav, in order of how often the admin needs it. Activity and API
+   keys are set-once pages reached from Settings > Connections; they keep their
+   own routes and still count as admin pages for the active state. #}
 {% set admin_pages = [
-  ('status',   'Setup & status',    '/admin/status'),
-  ('metrics',  'Sections & metrics','/admin/metrics'),
-  ('targets',  'Targets',           '/admin/targets'),
-  ('users',    'Users',             '/admin/users'),
-  ('settings', 'Settings',          '/admin/settings'),
-  ('activity', 'Activity',          '/admin/activity'),
-  ('tokens',   'API tokens',        '/admin/tokens'),
+  ('metrics',  'Metrics',  '/admin/metrics'),
+  ('users',    'People',   '/admin/users'),
+  ('targets',  'Targets',  '/admin/targets'),
+  ('settings', 'Settings', '/admin/settings'),
+  ('status',   'Status',   '/admin/status'),
 ] %}
-{% set admin_pages_keys = admin_pages | map(attribute=0) | list %}
+{% set admin_pages_keys = (admin_pages | map(attribute=0) | list) + ['activity', 'tokens'] %}
 {% block chrome %}
 <aside class="sidenav">
   <a class="logo" href="#" onclick="openAbout(event)" title="About Aprendio"><img src="/static/logo-dark.svg" alt="Aprendio" width="32" height="32"><span>Scorecard</span></a>
@@ -71,6 +72,7 @@
   {% endfor %}
 </nav>
 {% endif %}
+{% include "_screenshot_banner.html" %}
 {% if flash %}<div class="flash {{ flash_kind or 'ok' }}">{{ flash }}</div>{% endif %}
 {% block content %}{% endblock %}
 </main>

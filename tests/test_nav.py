@@ -9,8 +9,11 @@ from app.auth import hash_password
 
 PW = "a-fine-password-123"
 
-ADMIN_HREFS = ["/admin/status", "/admin/metrics", "/admin/targets", "/admin/users",
-               "/admin/settings", "/admin/activity", "/admin/tokens"]
+# The subnav, in how-often order. Activity and API keys are reached from
+# Settings > Connections, so they are admin pages but not subnav items.
+SUBNAV_HREFS = ["/admin/metrics", "/admin/users", "/admin/targets",
+                "/admin/settings", "/admin/status"]
+ADMIN_HREFS = SUBNAV_HREFS + ["/admin/activity", "/admin/tokens"]
 
 
 @pytest.fixture
@@ -54,7 +57,7 @@ def test_admin_lands_on_health_not_the_metric_editor(env):
 def test_admin_screens_carry_their_own_second_level_nav(env):
     body = login(env, "b@x.co").get("/admin/targets").text
     sub = body.split('<nav class="subnav"')[1].split("</nav>")[0]
-    for href in ADMIN_HREFS:
+    for href in SUBNAV_HREFS:
         assert href in sub
     assert 'class="on"' in sub                      # the current page is marked
 

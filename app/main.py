@@ -32,6 +32,7 @@ from migrate import passkeys as passkeys_migration
 from migrate import token_cleared
 from migrate import sweep_error
 from migrate import session_scope
+from migrate import ux_simplify
 
 from . import (admin_ops, alerts, ceo as ceom, channels, db as dbm, demo, entry_ops,
                grid as gridm, passkeys, readiness, weeks as wk)
@@ -144,6 +145,9 @@ async def lifespan(app: FastAPI):
             log.info("Migration: %s", line)
         # sessions.scope: check-in links sign in with a LIMITED session
         for line in session_scope.migrate(con):
+            log.info("Migration: %s", line)
+        # users.can_see_ceo + users.reminders_paused_until (UX rework)
+        for line in ux_simplify.migrate(con):
             log.info("Migration: %s", line)
         if dbm.get_setting(con, "display_token") is None:
             dbm.set_setting(con, "display_token", secrets.token_urlsafe(24))

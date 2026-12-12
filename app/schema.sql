@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS users (
     -- authenticator is later asked about, so it must carry no meaning. Minted
     -- lazily on first passkey registration; NULL until then.
     webauthn_handle TEXT,
+    -- Lets a non-admin see CEO metrics while ceo_visibility = 'admins'.
+    can_see_ceo   INTEGER NOT NULL DEFAULT 0 CHECK (can_see_ceo IN (0,1)),
+    -- ISO date; check-in nudges skip this person until (not on) this date.
+    reminders_paused_until TEXT,
     created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 -- The unique index on webauthn_handle is created by migrate/passkeys.py, NOT
