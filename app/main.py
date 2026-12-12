@@ -967,12 +967,57 @@ def quick_edit_save(metric_id: int, week: str, request: Request,
 
 
 # ---------------------------------------------------------------- my numbers
+# My numbers and catch-up read and write the REAL db, always: db_dep, never
+# data_db_dep. Screenshot mode changes what the Board and the TV SHOW. A
+# number typed here is a real number, and the Slack nudge keeps asking for
+# the real one, so saving it into the throwaway copy was a write that
+# vanished at midnight while the person believed they were done.
+
+_STATE_WORD = {"G": "Green", "Y": "Yellow", "R": "Red"}
+
+
+def _say_value(row, cell) -> str:
+    """A cell's value in words a person reads: Green, not G."""
+    if row.metric_type == "status":
+        return _STATE_WORD.get(cell.raw, "")
+    return cell.display
+
+
+def _ck_context(row, sel, prev, label: str) -> list[str]:
+    """The small line under a name: 'Week before 7 · Goal 6', as its parts
+    (each is kept whole when the line wraps). The number they
+    gave last time is the context that makes this one quick to type, and for
+    a point-in-time metric (MRR) it is usually the answer. The goal is the
+    SELECTED week's own target (Cell.target), never the current week's."""
+    parts = []
+    if prev is not None and prev.state != "na":
+        if prev.raw is not None:
+            parts.append(f"{label} {_say_value(row, prev)}")
+        elif prev.state == "stale":
+            parts.append(f"{label}: late")
+        elif prev.state == "pending":
+            parts.append(f"{label}: not in yet")
+    if (sel is not None and sel.target is not None
+            and row.metric_type == "numeric"):
+        parts.append("Goal " + gridm.fmt_value(row.metric_type, row.unit, sel.target))
+    return parts
+
+
+def _ck_error(metric: sqlite3.Row) -> str:
+    """What a bad value says. entry_ops' own message ("Not a number: '12
+    posts'") is for the API; a person needs to be told what to type."""
+    if metric["metric_type"] == "status":
+        return "Pick Green, Yellow or Red"
+    if metric["metric_type"] == "binary":
+        return "Pick Yes or No"
+    return "Type just the number, like 12"
+
+
 def _checkin_items(con: sqlite3.Connection, uid: Optional[int], now: datetime,
                    sel_week: Optional[date] = None):
-    """The (effective) user's owned metrics as check-in rows, focused on ONE
-    week: `sel` is the cell being entered, `prev` the week before it (the
-    number they typed last time, which is the context that makes a number
-    enterable), and `earlier` the remaining editable weeks, for catch-up.
+    """The user's owned metrics as check-in rows, focused on ONE week: `sel`
+    is the cell being entered, `prev` the week before it, and `earlier` the
+    remaining editable weeks, for catch-up.
 
     The page is week-major because the job is: Monday's task is "last week, all
     of them", not "this metric, all its weeks". Selecting the current week
@@ -984,8 +1029,10 @@ def _checkin_items(con: sqlite3.Connection, uid: Optional[int], now: datetime,
     reshuffles itself every week is one nobody learns the shape of; emphasis is
     carried by state, not position. Every save is audited like any other write."""
     vm = gridm.build_grid(con, now)
-    sel_week = sel_week or vm.last_closed
+    due = vm.last_closed
+    sel_week = sel_week or due
     prev_week = sel_week - timedelta(days=7)
+    label = "Last week" if sel_week == vm.current_week else "Week before"
     items = []
     for s in vm.sections:
         for r in s.rows:
@@ -993,14 +1040,18 @@ def _checkin_items(con: sqlite3.Connection, uid: Optional[int], now: datetime,
                 continue
             by_week = {c.week: c for c in r.cells}
             sel = by_week.get(sel_week)
+            prev = by_week.get(prev_week)
+            due_cell = by_week.get(due)
             earlier = [c for c in r.cells
-                       if c.week < vm.last_closed and c.week != sel_week
-                       and c.editable]
+                       if c.week < due and c.week != sel_week and c.editable]
             earlier.reverse()
             items.append({
                 "row": r, "section": s.name,
-                "sel": sel, "prev": by_week.get(prev_week),
+                "sel": sel, "prev": prev,
+                "context": _ck_context(r, sel, prev, label),
                 "missing": bool(sel and sel.raw is None and sel.editable),
+                "due_missing": bool(due_cell and due_cell.editable
+                                    and due_cell.raw is None),
                 "earlier": earlier,
                 "earlier_missing": sum(1 for c in earlier if c.raw is None),
             })
@@ -1021,19 +1072,36 @@ def _checkin_progress(items) -> dict:
     """Counts for the header: how much of the selected week's job is done, and
     how much history is still open. `total` counts only cells that can actually
     be entered, so a metric that started mid-quarter - or was archived - never
-    leaves the week permanently unfinishable."""
+    leaves the week permanently unfinishable. `due_missing` is the DUE week's
+    count whichever tab is open: the early tab points back at it."""
     live = [i for i in items if i["sel"] and i["sel"].editable]
     return {
         "total": len(live),
         "entered": sum(1 for i in live if i["sel"].raw is not None),
         "missing": sum(1 for i in live if i["sel"].raw is None),
         "gaps": sum(i["earlier_missing"] for i in items),
+        "due_missing": sum(1 for i in items if i["due_missing"]),
     }
+
+
+def _checkin_ctx(vm, items, sel_week: date) -> dict:
+    """What the page header, the links under the list and every save's
+    out-of-band swaps are drawn from - one place, so the page and a save
+    cannot disagree about whether you are done."""
+    prog = _checkin_progress(items)
+    is_early = sel_week == vm.current_week
+    return {"vm": vm, "prog": prog, "sel_week": sel_week, "is_early": is_early,
+            "due_week": vm.last_closed,
+            "due_done": prog["due_missing"] == 0,
+            # The done moment: the due week, every number in. Never on the
+            # early tab - a week that is not over yet is not finished.
+            "done": (not is_early and prog["total"] > 0
+                     and prog["entered"] == prog["total"])}
 
 
 @app.get("/checkin", response_class=HTMLResponse)
 def checkin_page(request: Request, t: str = "", saved: str = "", week: str = "",
-                 con: sqlite3.Connection = Depends(data_db_dep),
+                 con: sqlite3.Connection = Depends(db_dep),
                  real: sqlite3.Connection = Depends(db_dep)):
     """One focused page: enter your own numbers. Reached from the nav, the
     post-login redirect, or a Slack magic link (?t=) that signs the DRI in."""
@@ -1060,67 +1128,106 @@ def checkin_page(request: Request, t: str = "", saved: str = "", week: str = "",
     # due week rather than 404ing a bookmarked link.
     cur = wk.current_week(now)
     sel = cur if week == cur.isoformat() else None
-    vm, items = _checkin_items(con, _data_actor_id(con, user), now, sel)
+    vm, items = _checkin_items(con, user["id"], now, sel)
+    ctx = _checkin_ctx(vm, items, sel or vm.last_closed)
     n = saved if saved.isdigit() else ""
-    return render(request, "checkin.html", user=user, vm=vm,
-                  groups=_checkin_groups(items), active="checkin",
-                  prog=_checkin_progress(items),
-                  sel_week=(sel or vm.last_closed), is_early=bool(sel),
-                  flash=(f"Caught up {n} number{'' if n == '1' else 's'}."
-                         if n else None),
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1")
+    # A finished week reads back as a list of answers with a Change button
+    # each, not as a form still waiting for input.
+    return render(request, "checkin.html", user=user, groups=_checkin_groups(items),
+                  active="checkin", summary=ctx["done"], **ctx,
+                  flash=(f"Added {n} number{'' if n == '1' else 's'}."
+                         if n else None))
 
 
 @app.post("/checkin/{metric_id}/{week}", response_class=HTMLResponse)
 def checkin_save(metric_id: int, week: str, request: Request, value: str = Form(""),
-                 user=Depends(require_editor),
-                 con: sqlite3.Connection = Depends(data_db_dep)):
+                 view: str = Form(""), user=Depends(require_editor),
+                 con: sqlite3.Connection = Depends(db_dep)):
+    """Save one number and answer with what it changed.
+
+    A bad value answers 200 with the row re-rendered around the TYPED text, a
+    red box and what to type instead, and nothing is saved - the quick
+    editor's rule: htmx does not swap a 4xx, so a 422 here was a box that
+    silently kept "12 posts" and saved nothing. `view=catchup` answers with
+    the catch-up page's row shape instead of the weekly one."""
     m = _metric_or_404(con, metric_id)
+    # Yours only. This is the route a Slack-link session writes through, and
+    # the save used to land BEFORE the ownership check found no row to show.
+    if m["dri_user_id"] != user["id"]:
+        raise HTTPException(403, "Not your metric")
     w = wk.parse_week(week)
     now = datetime.now(timezone.utc)
     if w > wk.current_week(now):
         raise HTTPException(422, "Future week")
-    actor = _data_actor_id(con, _real_actor(request, user))
+    err = None
     try:
-        entry_ops.save_value(con, m, w, value, source="manual", user_id=actor)
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    con.commit()
+        entry_ops.save_value(con, m, w, value, source="manual",
+                             user_id=_real_actor(request, user)["id"])
+    except ValueError:
+        err = _ck_error(m)
+    else:
+        con.commit()
     # Re-render for the week that was just written, so the swapped row and the
     # counter both describe the tab the person is actually looking at.
-    vm, items = _checkin_items(con, _data_actor_id(con, user), now, w)
+    vm, items = _checkin_items(con, user["id"], now, w)
     item = next((i for i in items if i["row"].metric_id == metric_id), None)
     if item is None:
         raise HTTPException(404)
-    # One row swaps, and the header counter with it (hx-swap-oob) - the count is
-    # the only thing on the page that a single save changes outside its own row,
-    # and it is the whole point of the progress bar.
+    typed = value if err else None
+    if view == "catchup":
+        html = templates.env.from_string(
+            '{% from "_checkin_row.html" import cu_row %}'
+            '{{ cu_row(item, item.sel, err=err, typed=typed) }}').render(
+            item=item, err=err, typed=typed)
+        return HTMLResponse(html)
+    if err:
+        html = templates.env.from_string(
+            '{% from "_checkin_row.html" import checkin_row %}'
+            '{{ checkin_row(item, err=err, typed=typed) }}').render(
+            item=item, err=err, typed=typed)
+        return HTMLResponse(html)
+    # One row swaps; the header (counter, tabs, or the "you're done" card),
+    # the links under the list and the nav badge ride along out of band. They
+    # are the only things outside the row that a single save changes.
+    ctx = _checkin_ctx(vm, items, w)
+    badge = len(entry_ops.missing_due_metrics(con, user["id"], now))
     html = templates.env.from_string(
-        '{% from "_checkin_row.html" import checkin_row, progress_oob %}'
-        '{{ checkin_row(item, vm) }}{{ progress_oob(prog) }}').render(
-        item=item, vm=vm, prog=_checkin_progress(items))
+        '{% from "_checkin_row.html" import checkin_row, ck_top, ck_links, nav_badge %}'
+        '{{ checkin_row(item) }}'
+        '<div id="ck-top" hx-swap-oob="innerHTML">{{ ck_top(ctx) }}</div>'
+        '<div id="ck-links" hx-swap-oob="innerHTML">{{ ck_links(ctx) }}</div>'
+        '{{ nav_badge(badge, oob=true) }}').render(item=item, ctx=ctx, badge=badge)
     return HTMLResponse(html)
 
 
 # ------------------------------------------------------- catch up on gaps
-@app.get("/checkin/catch-up", response_class=HTMLResponse)
-def checkin_catchup(request: Request, err: str = "", user=Depends(require_editor),
-                    con: sqlite3.Connection = Depends(data_db_dep),
-                    real: sqlite3.Connection = Depends(db_dep)):
-    """Backfill, in a room of its own. Weeks across, metrics down, every input
-    on screen at once and one save - the shape of the job. It is deliberately
-    NOT on /checkin: a gap from two months ago reopening the weekly page every
-    Monday is how the weekly page became unusable."""
+def _catchup_render(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
+                    *, typed: Optional[dict] = None, bad: frozenset = frozenset(),
+                    flash: Optional[str] = None) -> HTMLResponse:
     now = datetime.now(timezone.utc)
-    vm, items = _checkin_items(con, _data_actor_id(con, user), now)
+    vm, items = _checkin_items(con, user["id"], now)
     prog = _checkin_progress(items)          # counted before the filter below
     items = [i for i in items if i["earlier"]]
     weeks = sorted({c.week for i in items for c in i["earlier"]}, reverse=True)
     cells = {(i["row"].metric_id, c.week): c for i in items for c in i["earlier"]}
+    # The job, one box per row: only the weeks with nothing in them. Board
+    # order, newest week first within a metric. Every week stays reachable
+    # behind "Show all weeks", for a correction.
+    blanks = [(i, c) for i in items for c in i["earlier"] if c.raw is None]
     return render(request, "checkin_catchup.html", user=user, vm=vm,
                   active="checkin", items=items, weeks=weeks, cells=cells,
-                  prog=prog, flash=err or None, flash_kind="err",
-                  demo_on=dbm.get_setting(real, "display_demo_data", "0") == "1")
+                  blanks=blanks, prog=prog, typed=typed or {}, bad=bad,
+                  open_all=bool(bad), flash=flash, flash_kind="err")
+
+
+@app.get("/checkin/catch-up", response_class=HTMLResponse)
+def checkin_catchup(request: Request, user=Depends(require_editor),
+                    con: sqlite3.Connection = Depends(db_dep)):
+    """Older weeks, in a room of their own: a list of just the empty boxes,
+    each saving on its own like /checkin. It is deliberately NOT on /checkin:
+    a gap from two months ago reopening the weekly page every Monday is how
+    the weekly page became unusable."""
+    return _catchup_render(request, con, user)
 
 
 async def raw_form(request: Request) -> dict:
@@ -1137,16 +1244,18 @@ async def raw_form(request: Request) -> dict:
 @app.post("/checkin/catch-up")
 def checkin_catchup_save(request: Request, user=Depends(require_editor),
                          form: dict = Depends(raw_form),
-                         con: sqlite3.Connection = Depends(data_db_dep)):
-    """Save every CHANGED cell of the matrix. Unchanged fields are skipped
-    rather than re-saved: a no-op write would still land in entry_audit, and an
-    audit trail padded with rows that changed nothing is one nobody reads."""
+                         con: sqlite3.Connection = Depends(db_dep)):
+    """The "Show all weeks" matrix: save every CHANGED cell. Unchanged fields
+    are skipped rather than re-saved: a no-op write would still land in
+    entry_audit, and an audit trail padded with rows that changed nothing is
+    one nobody reads. A bad box re-renders the page (200) with everything the
+    person typed still in it; the good boxes are saved."""
     now = datetime.now(timezone.utc)
-    actor = _data_actor_id(con, _real_actor(request, user))
+    actor = _real_actor(request, user)["id"]
     owned = {m["id"] for m in con.execute(
         "SELECT id FROM metrics WHERE dri_user_id = ? AND archived_at IS NULL",
-        (_data_actor_id(con, user),))}
-    saved, errors = 0, []
+        (user["id"],))}
+    saved, bad = 0, set()
     for key, value in form.items():
         if not key.startswith("v:"):
             continue
@@ -1165,13 +1274,15 @@ def checkin_catchup_save(request: Request, user=Depends(require_editor),
         try:
             entry_ops.save_value(con, m, w, value, source="manual", user_id=actor)
             saved += 1
-        except ValueError as e:
-            errors.append(f"{m['name']} {w:%b %-d}: {e}")
+        except ValueError:
+            bad.add(key)
     con.commit()
-    if errors:
-        return RedirectResponse(
-            "/checkin/catch-up?err=" + quote_plus("; ".join(errors[:3])),
-            status_code=303)
+    if bad:
+        n = len(bad)
+        return _catchup_render(
+            request, con, user, typed=form, bad=frozenset(bad),
+            flash=(f"{n} box{'' if n == 1 else 'es'} need{'s' if n == 1 else ''} "
+                   "just a number, like 12. The rest are saved."))
     # Back to the weekly page once the backfill lands: catching up is a job you
     # finish and leave, not a place to stay.
     return RedirectResponse(f"/checkin?saved={saved}", status_code=303)
