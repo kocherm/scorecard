@@ -285,6 +285,27 @@ Slack app manifest). Check `git grep` before every commit.
   when every category has a number that week - a short sum written
   confidently is worse than no total. "Use the sum" on the page applies the
   same rule and recomputes from entries, never from the form.
+- MRR can add itself up from its clients (app/automrr.py; Settings > CEO
+  metrics). The parts are the Revenue breakdown, the total is that tile's
+  metric, and "New MRR" may be the week's change. All of it is worked out ON
+  READ and never stored, so every reader of `entries` must merge
+  automrr.fill()/overlay(): a new query on the table alone shows a blank MRR.
+  The other rules:
+  - A client with nothing typed keeps its last amount, so anything that ASKS
+    for a number (check-in, nudges, stale sweep, Slack replies) drops
+    automrr.settled(). A client that never had an amount is still asked for.
+  - Every write path calls automrr.refuse_typed (entry_ops.save_value, the
+    API's apply_entry and breakdown, "Use the sum"). A number accepted and
+    then ignored is worse than a refusal.
+  - Weeks before `mrr_auto_since` keep what was typed, even where it disagrees.
+  - A client that left is ARCHIVED, which keeps it in the weeks it paid for.
+    Unlinking takes it out of all of them.
+  - The week in progress shows no change until it is not $0, or a "New MRR"
+    goal goes red every Tuesday with nothing wrong.
+  - Only a rollup='average' total qualifies: carrying a weekly flow forward
+    would invent sales. link_category gives a part the total's rollup.
+  - A client row nobody linked makes the sum short with nothing looking wrong,
+    so automrr.unlinked feeds the Settings row and the Status check.
 - Revenue per employee on /ceo (grid.build_rpe) is the one MONTHLY number
   in the app. Two rules carry it. A summed revenue metric is the average
   week x 52/12, never the month's sum: months are the Mondays in them, so a

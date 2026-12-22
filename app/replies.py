@@ -20,6 +20,7 @@ import sqlite3
 from datetime import date, datetime, timedelta
 from typing import Optional
 
+from . import automrr
 from . import entry_ops
 from . import grid as gridm
 from . import scoring as sc
@@ -186,10 +187,11 @@ def _open_items(con: sqlite3.Connection, ids: list[int], week: date
     """Pinned items still without a number this week, with their fixed
     numbers. Archived metrics drop out."""
     out = []
+    settled = automrr.settled(con, week)
     for i, mid in enumerate(ids, 1):
         m = con.execute("SELECT * FROM metrics WHERE id = ? AND archived_at IS NULL",
                         (mid,)).fetchone()
-        if m is None:
+        if m is None or mid in settled:
             continue
         if not con.execute("SELECT 1 FROM entries WHERE metric_id=? AND week_start=?",
                            (mid, week.isoformat())).fetchone():
@@ -217,6 +219,8 @@ def _state_word(state: sc.CellState) -> str:
 
 
 def _friendly(m: sqlite3.Row, err: ValueError) -> str:
+    if isinstance(err, automrr.Computed):
+        return str(err)
     if m["metric_type"] == "status":
         return "Type G, Y or R."
     return "Type just the number, like 12."

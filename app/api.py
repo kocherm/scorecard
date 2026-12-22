@@ -43,6 +43,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Sec
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel, Field
 
+from . import automrr
 from . import db as dbm
 from . import grid as gridm
 from . import weeks as wk
@@ -325,11 +326,12 @@ class EntryIn(BaseModel):
 
 
 @router.post("/metrics/{metric_id}/entries", tags=["Metrics"], summary="Write a weekly value",
-             responses={200: {"model": EntryOut}, **_errors(401, 403, 404, 422)},
+             responses={200: {"model": EntryOut}, **_errors(401, 403, 404, 409, 422)},
              description="Sets the metric's value for one week, replacing any value "
                          "already there (including one typed by hand). Idempotent: "
-                         "sending the same week again overwrites it. Needs a write, "
-                         "read_write or admin token.")
+                         "sending the same week again overwrites it. A number that "
+                         "works itself out (MRR added up from its clients) answers "
+                         "409. Needs a write, read_write or admin token.")
 def write_entry(body: EntryIn, request: Request, metric_id: int = Path(description="Metric id from GET /api/v1/metrics"),
                 con: sqlite3.Connection = Depends(db_dep)):
     token = api_token_from_request(request, con, need_write=True)
@@ -349,6 +351,10 @@ def apply_entry(con: sqlite3.Connection, token: sqlite3.Row, metric_id: int,
     week = _week_or_422(body.week_start, now)
     if week < wk.parse_week(m["start_week"]):
         raise HTTPException(422, f"Metric starts {m['start_week']}")
+    try:
+        automrr.refuse_typed(con, metric_id, week)
+    except automrr.Computed as e:
+        raise HTTPException(409, str(e)) from None
 
     if m["metric_type"] == "status":
         if body.status not in ("R", "Y", "G"):
@@ -421,7 +427,9 @@ class BreakdownIn(BaseModel):
     total: Union[float, Literal["sum"], None] = Field(
         "sum", description='"sum" writes the tile total as the categories added up, '
                            "only once every category has a number for the week; a "
-                           "number writes that total; null leaves the total alone.")
+                           "number writes that total; null leaves the total alone. "
+                           "When MRR adds itself up from its clients, a number is "
+                           "refused and `total_written` is the worked-out total.")
 
 
 @router.post("/ceo/{slot}/breakdown", tags=["CEO metrics"],
@@ -474,6 +482,11 @@ def write_breakdown(body: BreakdownIn, request: Request,
     if not (total is None or total == "sum" or isinstance(total, (int, float))):
         raise HTTPException(422, 'total must be "sum", a number, or null')
     parent_id = ceom.resolve_slots(con).get(slot)
+    # A total that adds itself up is never written, whatever was asked for.
+    auto = bool(parent_id and automrr.kind_of(automrr.config(con), parent_id, week))
+    if auto and total is not None and total != "sum":
+        raise HTTPException(409, f"The {slot} total adds up from its categories; "
+                                 'send "sum" or null. Nothing was written')
     starts = {r["id"]: r for r in con.execute(
         f"SELECT id, name, start_week FROM metrics WHERE id IN ({','.join('?' * (len(ids) + 1))})",
         [*ids, parent_id or 0])}
@@ -489,9 +502,14 @@ def write_breakdown(body: BreakdownIn, request: Request,
         f"""SELECT metric_id, value_numeric FROM entries WHERE week_start = ?
             AND value_numeric IS NOT NULL AND metric_id IN ({','.join('?' * len(ids))})""",
         [week.isoformat(), *ids])}
+    filled = automrr.fill(con, now) if auto else {}
+    have |= {i: filled[(i, week.isoformat())].value for i in ids
+             if (i, week.isoformat()) in filled}
     missing = [i for i in ids if i not in have]
     written_total = None
-    if total is not None and parent_id is not None:
+    if auto:
+        written_total = filled[(parent_id, week.isoformat())].value
+    elif total is not None and parent_id is not None:
         if total == "sum":
             if not missing:
                 written_total = sum(have.values())

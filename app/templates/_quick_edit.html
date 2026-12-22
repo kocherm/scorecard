@@ -27,6 +27,24 @@
 
   {% if err %}<div class="qe-err" role="alert">{{ err }}</div>{% endif %}
 
+  {% if parts is not none %}
+  {# Nobody types this one (app/automrr.py): show what it is made of, each
+     client opening its own box for the same week. #}
+  <div class="qe-body">
+    <p class="qe-auto">{% if sel.auto == 'change' %}This week&rsquo;s MRR minus last week&rsquo;s: <b>{{ sel.display }}</b>
+      {%- else %}Your clients add up to <b>{{ sel.display }}</b>{% endif %}</p>
+    <ul class="qe-parts">
+      {% for cid, name, amount in parts %}
+      <li><button type="button" class="qe-part"
+              hx-get="/quick/{{ cid }}?week={{ sel.week.isoformat() }}{% if origin %}&amp;origin={{ origin }}{% endif %}"
+              hx-target="#quickedit" hx-swap="innerHTML">
+        <span>{{ name }}</span><b>{{ amount }}</b></button></li>
+      {% endfor %}
+    </ul>
+    <p class="qe-hint">Pick a client to change their amount.</p>
+    <button type="button" class="qe-cancel" onclick="qeClose()">Close</button>
+  </div>
+  {% else %}
   {# A save replies entirely out of band - the row, the lede, a toast, and an
      empty #quickedit that takes the dialog off screen. An ERROR replies with
      this dialog again, so the form still names #quickedit as its target. #}
@@ -61,16 +79,18 @@
       <button type="button" class="qe-step" onclick="qeStep(1)"
               aria-label="One more">+</button>
     </div>
-    {% if sel.raw is not none %}<p class="qe-hint">Now {{ sel.display }}. To clear it, empty the box and save.</p>{% endif %}
+    {% if sel.auto == 'carried' %}<p class="qe-hint">{{ sel.display }} since the week of {{ sel.auto_since | short_date }}. A new amount counts from this week on.</p>
+    {% elif sel.raw is not none %}<p class="qe-hint">Now {{ sel.display }}. To clear it, empty the box and save.</p>{% endif %}
     <button class="qe-save" type="submit">Save</button>
     {% endif %}
     <button type="button" class="qe-cancel" onclick="qeClose()">Cancel</button>
   </form>
+  {% endif %}
 
   {# The one failure this app cannot show any other way: an automation writes
      an ABSOLUTE value, so a number fixed by hand on Tuesday is gone by
      Wednesday with nothing saying why. Say so before the edit. #}
-  {% if api_written %}
+  {% if api_written and parts is none %}
   <p class="qe-warn">A computer fills in this number. If you change it here, it will change back.
     <a href="/m/{{ m.metric_id }}">See who fills it in</a></p>
   {% endif %}

@@ -52,6 +52,14 @@ def _numeric(row: Row, cell: Cell) -> str:
     return f"{show(v)} vs goal {show(target)}" + (f" ({pct}%)" if pct is not None else "")
 
 
+def _origin(cell: Cell) -> str:
+    """Where a number nobody typed came from (app/automrr.py)."""
+    if cell.auto == "carried":
+        return f"same as the week of {cell.auto_since.strftime('%b %-d')}"
+    return {"total": "added up from the clients",
+            "change": "this week's MRR minus last week's"}.get(cell.auto, "")
+
+
 def cell_hint(row: Row, cell: Cell, last_closed: date) -> str:
     """'' for a cell outside the metric's life; otherwise what was compared,
     the resulting state, and the red streak it extends."""
@@ -70,6 +78,8 @@ def cell_hint(row: Row, cell: Cell, last_closed: date) -> str:
         parts = [_numeric(row, cell)]
     else:
         parts = [_numeric(row, cell), st.value]
+    if cell.auto:
+        parts.append(_origin(cell))
     n = _streak(row, cell, last_closed)
     if n >= 2:
         parts.append(f"red {n} weeks in a row")

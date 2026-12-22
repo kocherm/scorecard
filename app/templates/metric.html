@@ -137,7 +137,7 @@
              the row, so a thumb finds it without scrolling. #}
           {% if can_enter %}
           <td class="mx-act">
-            {% if p.editable %}
+            {% if p.editable and p.auto not in ('total', 'change') %}
               {% set verb = 'Change' if p.display else 'Add' %}
               {% if p.is_current %}
               <a class="mx-edit" href="/checkin?week={{ p.week.isoformat() }}">{{ verb }}</a>
@@ -156,7 +156,10 @@
           <td class="r note">{{ p.target_display if p.target_display not in ('-', 'G') else '' }}</td>
           <td class="note">{{ {'green': 'On goal', 'yellow': 'Close', 'red': 'Off goal',
                                'stale': 'Late', 'pending': 'Not in yet',
-                               'no-target': 'No goal', 'na': ''}.get(p.state, p.state) }}</td>
+                               'no-target': 'No goal', 'na': ''}.get(p.state, p.state) }}
+            {%- if p.auto == 'carried' %} &middot; same as {{ p.auto_since | short_date }}
+            {%- elif p.auto == 'total' %} &middot; added up from clients
+            {%- elif p.auto == 'change' %} &middot; worked out from MRR{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>

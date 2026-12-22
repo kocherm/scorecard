@@ -34,6 +34,7 @@ from datetime import date, datetime, time as dt_time, timedelta, timezone
 import httpx
 from urllib.parse import quote
 
+from . import automrr
 from . import channels
 from . import db as dbm
 from . import entry_ops
@@ -523,7 +524,8 @@ def stale_sweep(now: datetime | None = None) -> int:
                  AND m.start_week <= ?""",
             (week.isoformat(),),
         ).fetchall()
-        missing = [m for m in rows if not con.execute(
+        settled = automrr.settled(con, week)
+        missing = [m for m in rows if m["id"] not in settled and not con.execute(
             "SELECT 1 FROM entries WHERE metric_id=? AND week_start=?",
             (m["id"], week.isoformat())).fetchone()]
         # Claim first, post once. The ledger is still per metric, so a re-run

@@ -1,6 +1,6 @@
 # Scorecard API reference
 
-Version 1.4 &middot; Base path `/api/v1` &middot; JSON over HTTPS
+Version 1.5 &middot; Base path `/api/v1` &middot; JSON over HTTPS
 
 The Scorecard API lets integrations read the scored company scorecard and write
 weekly numbers into it: an n8n flow copying figures from your accounting tool,
@@ -412,6 +412,9 @@ expense categories and the Expenses tile is set to their sum.
 - A number writes that total as given, for when your books report a total that
   includes things you do not break down.
 - `null` leaves the tile's total untouched.
+- When MRR adds itself up from its clients, the total is never written. Send
+  `"sum"` or `null`; a number is refused with `409`. `total_written` is then
+  the worked-out total, and a client you leave out keeps its last amount.
 
 **Behaviour**
 
@@ -482,6 +485,7 @@ curl -X POST https://scorecard.example.com/api/v1/ceo/expenses/breakdown \
 | `403` | `Token is read-only` |
 | `404` | `No breakdown for 'cac'; one of expenses, revenue, leads` |
 | `409` | `expenses has no categories yet - add them in Admin > Settings > CEO view` |
+| `409` | `The revenue total adds up from its categories; send "sum" or null. Nothing was written` |
 | `422` | Unknown categories (object above) |
 | `422` | `categories is empty` |
 | `422` | `Payroll: value is required (send 0 for none)` |
@@ -859,6 +863,17 @@ scope.
   **Admin > API tokens**.
 
 ## Changelog
+
+**1.5.0** (December 2026)
+
+- MRR can add itself up from its clients (Admin > Settings > CEO metrics).
+  While it does, `POST /metrics/{metric_id}/entries` answers `409` for the
+  total and for the weekly change, from the week it was switched on. Write the
+  client's amount instead.
+- `POST /ceo/revenue/breakdown` in that mode never writes the total: a number
+  in `total` is `409`, and `total_written` is the worked-out total. `missing`
+  lists only clients that have never had an amount, because the rest keep
+  their last one.
 
 **1.4.0** (November 2026)
 

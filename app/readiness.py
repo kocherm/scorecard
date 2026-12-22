@@ -42,6 +42,7 @@ import httpx
 
 from . import admin_ops
 from . import alerts
+from . import automrr
 from . import channels
 from . import db as dbm
 from . import weeks as wk
@@ -101,6 +102,7 @@ FIX_TV = f"{SETTINGS_URL}#tv-display"
 FIX_SLACK = f"{SETTINGS_URL}#slack"
 FIX_MESSAGES = f"{SETTINGS_URL}#late-list"   # the alerts_enabled switch
 FIX_NUDGES = f"{SETTINGS_URL}#nudges"
+FIX_MRR = f"{SETTINGS_URL}#mrr-auto"
 FIX_PUBLIC_URL = f"{SETTINGS_URL}#public-url"
 PEOPLE_URL = "/admin/users"
 
@@ -182,6 +184,29 @@ def _check_dris(con: sqlite3.Connection) -> Check:
     return Check("dris", "Owners", OK,
                  f"Every one of the {len(rows)} live metrics has an owner.",
                  "/admin/metrics", "Metrics")
+
+
+def _check_mrr(con: sqlite3.Connection, now: datetime) -> list[Check]:
+    """MRR that adds itself up is only as good as its list of clients, and a
+    client left off it makes a total that is short and looks fine."""
+    cfg = automrr.config(con)
+    if cfg is None:
+        return []
+    fix = (FIX_MRR, "MRR settings")
+    items = tuple(
+        [{"name": m["name"], "state": WARN, "url": FIX_MRR,
+          "detail": "not counted in MRR"}
+         for m in automrr.unlinked(con, cfg.total_id, cfg.change_id)]
+        + [{"name": c.name, "state": WARN, "url": f"/m/{c.id}", "detail": "no amount yet"}
+           for c in automrr.without_amount(con, now)])
+    if items:
+        n = len(items)
+        return [Check("mrr", "MRR adds up", WARN,
+                      f"{n} {'client is' if n == 1 else 'clients are'} missing from "
+                      "MRR, so it may read low.", *fix, items=items)]
+    n = sum(1 for c in cfg.clients if c.counts(wk.current_week(now)))
+    return [Check("mrr", "MRR adds up", OK,
+                  f"MRR adds up from {n} {'client' if n == 1 else 'clients'}.", *fix)]
 
 
 TARGET_LEAD_DAYS = 14   # warn this long before a quarter that has no targets yet
@@ -474,6 +499,7 @@ def local_checks(con: sqlite3.Connection, now: datetime) -> list[Check]:
         _check_metrics(con),
         _check_dris(con),
         *_check_targets(con, now),
+        *_check_mrr(con, now),
         _check_display_token(con),
         _check_slack_credentials(con),
         _check_slack_channel(con),

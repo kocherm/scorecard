@@ -34,7 +34,7 @@ from migrate import sweep_error
 from migrate import session_scope
 from migrate import ux_simplify
 
-from . import (admin_ops, alerts, ceo as ceom, channels, db as dbm, demo, entry_ops,
+from . import (admin_ops, alerts, automrr, ceo as ceom, channels, db as dbm, demo, entry_ops,
                features, grid as gridm, passkeys, readiness, weeks as wk)
 from . import export as exportm, hints
 from . import features
@@ -1105,6 +1105,10 @@ def ceo_total_from_breakdown(slot: str, request: Request, week: str = Form(...),
     parent_id = ceom.resolve_slots(con).get(slot)
     if not ids or parent_id is None:
         raise HTTPException(404)
+    try:
+        automrr.refuse_typed(con, parent_id, w)
+    except automrr.Computed as e:
+        raise HTTPException(409, str(e)) from None
     vals = [r["value_numeric"] for r in con.execute(
         f"""SELECT value_numeric FROM entries WHERE week_start = ?
             AND value_numeric IS NOT NULL AND metric_id IN ({','.join('?' * len(ids))})""",
@@ -1161,8 +1165,17 @@ def _render_row(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
             if row.metric_type == "status":
                 shown = {"G": "Green", "Y": "Yellow", "R": "Red"}.get(cell.raw, shown)
             day = gridm.short_date(saved_week)
-            saved = (f"Saved: {row.name}, {day} = {shown}" if shown
+            # A cleared client goes back to carrying its last amount, so the
+            # cell is not empty and nothing new was saved.
+            saved = (f"Cleared: {row.name}, {day} keeps {shown}"
+                     if cell.auto == automrr.CARRIED else
+                     f"Saved: {row.name}, {day} = {shown}" if shown
                      else f"Cleared: {row.name}, {day}")
+    # A client's amount also moves the MRR rows that add up from it.
+    cfg = automrr.config(con)
+    moved = ({cfg.total_id, cfg.change_id}
+             if cfg and metric_id in {c.id for c in cfg.clients} else set())
+    also = [(s, r) for s in vm.sections for r in s.rows if r.metric_id in moved]
     missing = None
     if user["role"] != "viewer":
         # The badge counts the REAL db, as every page load does.
@@ -1181,8 +1194,11 @@ def _render_row(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
         '<table hidden><tbody>'
         '{{ metric_row(vm, row, b, show_sum=(show_sum(section) == "1"),'
         ' oob=true, saved=(saved != "")) }}'
+        '{% for s, r in also %}{{ metric_row(vm, r, b, show_sum=(show_sum(s) == "1"),'
+        ' oob=true) }}{% endfor %}'
         '</tbody></table>'
     ).render(vm=vm, row=row, section=section, b=b, saved=saved, missing=missing,
+             also=also,
              lede=gridm.build_lede(vm, b["oto_on"]), needs=_needs(vm, b))
     return HTMLResponse(html)
 
@@ -1288,7 +1304,11 @@ def _quick_render(request: Request, con: sqlite3.Connection, user: sqlite3.Row,
     last = con.execute(
         "SELECT source FROM entry_audit WHERE metric_id = ? ORDER BY id DESC LIMIT 1",
         (metric_id,)).fetchone()
-    return render(request, "_quick_edit.html", m=mvm, sel=sel, points=points,
+    computed = sel.auto in automrr.COMPUTED
+    return render(request, "_quick_edit.html",
+                  parts=[(c.id, c.name, gridm.fmt_value("numeric", mvm.unit, v) if v is not None
+                          else "No amount yet") for c, v in automrr.parts(con, now, sel.week)]
+                  if computed else None, m=mvm, sel=sel, points=points,
                   err=err, value=value, step=QUICK_STEP, origin=origin,
                   prev=prev if prev is not None and prev.raw is not None else None,
                   prev_display=_point_word(mvm, prev), goal_display=goal,
@@ -1377,6 +1397,9 @@ def _ck_context(row, sel, prev, label: str) -> list[str]:
     gave last time is the context that makes this one quick to type, and for
     a point-in-time metric (MRR) it is usually the answer. The goal is the
     SELECTED week's own target (Cell.target), never the current week's."""
+    if sel is not None and sel.auto == automrr.CARRIED:
+        # Already filled in: say why, or a box nobody typed in looks odd.
+        return [f"Same as {gridm.short_date(sel.auto_since)}. Change it only if it changed"]
     parts = []
     if prev is not None and prev.state != "na":
         if prev.raw is not None:
@@ -1430,11 +1453,16 @@ def _checkin_items(con: sqlite3.Connection, uid: Optional[int], now: datetime,
             sel = by_week.get(sel_week)
             prev = by_week.get(prev_week)
             due_cell = by_week.get(due)
+            # Works itself out this week, so it is not on the list or in its
+            # counts. Its weeks from before that are still typed ones, and
+            # catch-up is where they are corrected.
+            computed = sel is not None and sel.auto in automrr.COMPUTED
             earlier = [c for c in r.cells
-                       if c.week < due and c.week != sel_week and c.editable]
+                       if c.week < due and c.week != sel_week and c.editable
+                       and c.auto not in automrr.COMPUTED]
             earlier.reverse()
             items.append({
-                "row": r, "section": s.name,
+                "row": r, "section": s.name, "computed": computed,
                 "sel": sel, "prev": prev,
                 "context": _ck_context(r, sel, prev, label),
                 "missing": bool(sel and sel.raw is None and sel.editable),
@@ -1450,6 +1478,8 @@ def _checkin_groups(items):
     """Items grouped into (section name, rows) runs, preserving board order."""
     groups = []
     for i in items:
+        if i["computed"]:
+            continue
         if not groups or groups[-1][0] != i["section"]:
             groups.append((i["section"], []))
         groups[-1][1].append(i)
@@ -1462,13 +1492,13 @@ def _checkin_progress(items) -> dict:
     be entered, so a metric that started mid-quarter - or was archived - never
     leaves the week permanently unfinishable. `due_missing` is the DUE week's
     count whichever tab is open: the early tab points back at it."""
-    live = [i for i in items if i["sel"] and i["sel"].editable]
+    live = [i for i in items if i["sel"] and i["sel"].editable and not i["computed"]]
     return {
         "total": len(live),
         "entered": sum(1 for i in live if i["sel"].raw is not None),
         "missing": sum(1 for i in live if i["sel"].raw is None),
         "gaps": sum(i["earlier_missing"] for i in items),
-        "due_missing": sum(1 for i in items if i["due_missing"]),
+        "due_missing": sum(1 for i in items if i["due_missing"] and not i["computed"]),
     }
 
 
@@ -1564,6 +1594,8 @@ def checkin_save(metric_id: int, week: str, request: Request, value: str = Form(
     try:
         entry_ops.save_value(con, m, w, value, source="manual",
                              user_id=_real_actor(request, user)["id"])
+    except automrr.Computed as e:
+        raise HTTPException(409, str(e)) from None
     except ValueError:
         err = _ck_error(m)
     else:
@@ -3039,7 +3071,7 @@ SETTINGS_GROUPS = (
     ("g-shot", "Screenshot mode"), ("g-conn", "Connections"))
 SETTINGS_ANCHORS = frozenset({
     "tv-display", "tv-views", "screensaver", "goal-band", "tv-preview",
-    "ceo-visibility", "ceo-view", "ceo-breakdown", "ceo-headcount",
+    "ceo-visibility", "ceo-view", "ceo-breakdown", "mrr-auto", "ceo-headcount",
     "nudges", "late-list", "red-alert", "public-url", "test-reminder",
     "oto", "display-window", "screenshot",
     "slack", "channels", "teams", "twilio", "gchat", "telegram",
@@ -3114,6 +3146,19 @@ def _nudge_test_text(code: str, me: sqlite3.Row) -> tuple[str, str]:
     }.get(code, ("", ""))
 
 
+def _mrr_auto_ctx(con: sqlite3.Connection, now: datetime) -> dict:
+    cfg = automrr.config(con)
+    total_id = cfg.total_id if cfg else ceom.resolve_slots(con).get(automrr.SLOT)
+    change_id = cfg.change_id if cfg else None
+    total = con.execute("SELECT name FROM metrics WHERE id = ?", (total_id or 0,)).fetchone()
+    return {"cfg": cfg, "total_id": total_id, "change_id": change_id,
+            "total_name": total["name"] if total else "",
+            "clients": [c.name for c in cfg.clients if c.counts(wk.current_week(now))]
+                       if cfg else [],
+            "no_amount": automrr.without_amount(con, now) if cfg else [],
+            "unlinked": automrr.unlinked(con, total_id, change_id)}
+
+
 def _settings_ctx(request: Request, con: sqlite3.Connection, user,
                   saved: str = "") -> dict:
     now = datetime.now(timezone.utc)
@@ -3166,6 +3211,8 @@ def _settings_ctx(request: Request, con: sqlite3.Connection, user,
         ceo_slots=ceom.explicit_slots(con),
         ceo_breakdowns={k: [(i, names.get(i)) for i in ids]
                         for k, ids in ceom.all_breakdown_ids(con).items()},
+        mrr_auto=_mrr_auto_ctx(con, now),
+        mrr_auto_err=request.query_params.get("mrr_err", ""),
         ceo_breakdown_err=request.query_params.get("bd_err", ""),
         ceo_detected={k: names.get(v) for k, v in ceom.resolve_slots(con).items()},
         ceo_headcount=ceom.headcount_history(con),
@@ -3294,6 +3341,34 @@ def remove_ceo_category(slot: str, metric_id: int = Form(...), user=Depends(requ
                         con: sqlite3.Connection = Depends(db_dep)):
     ceom.remove_category(con, slot, metric_id)
     return _settings_saved("ceo-breakdown")
+
+
+@app.post("/admin/settings/mrr-auto")
+def save_mrr_auto(on: str = Form(""), change_metric_id: str = Form(""),
+                  user=Depends(require_admin),
+                  con: sqlite3.Connection = Depends(db_dep)):
+    """Add MRR up from the clients, or go back to typing it (automrr)."""
+    now = datetime.now(timezone.utc)
+    if on != "1":
+        automrr.turn_off(con, now, user["id"])
+        return _settings_saved("mrr-auto")
+    try:
+        automrr.turn_on(con, now, int(change_metric_id) if change_metric_id.isdigit()
+                        else None)
+    except ValueError as e:
+        return _settings_err("mrr_err", str(e), "mrr-auto")
+    return _settings_saved("mrr-auto")
+
+
+@app.post("/admin/settings/mrr-auto/count")
+def count_mrr_client(metric_id: int = Form(...), user=Depends(require_admin),
+                     con: sqlite3.Connection = Depends(db_dep)):
+    """Link a row that is already there as one of the clients MRR adds up."""
+    try:
+        ceom.link_category(con, automrr.SLOT, metric_id)
+    except ValueError as e:
+        return _settings_err("mrr_err", str(e), "mrr-auto")
+    return _settings_saved("mrr-auto")
 
 
 @app.post("/admin/settings/ceo-headcount/add")

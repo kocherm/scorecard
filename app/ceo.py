@@ -232,8 +232,10 @@ def _save_ids(con: sqlite3.Connection, slot: str, ids: list[int]) -> None:
 def add_category(con: sqlite3.Connection, slot: str, name: str,
                  now: datetime) -> int:
     """Create a category metric shaped like the slot's metric (unit, rollup,
-    direction, owner, section) and append it. Raises ValueError with a
-    showable message; never creates a duplicate name within the slot."""
+    direction, owner, section) and append it. A live numeric metric already in
+    that section under this name is LINKED instead, with its history: a second
+    row would be the same client twice. Raises ValueError with a showable
+    message; never creates a duplicate name within the slot."""
     if slot not in BREAKDOWN_SLOTS:
         raise ValueError("That tile has no breakdown")
     name = " ".join(name.split())
@@ -248,6 +250,13 @@ def add_category(con: sqlite3.Connection, slot: str, name: str,
             f"""SELECT 1 FROM metrics WHERE lower(name) = lower(?)
                 AND id IN ({','.join('?' * len(ids))})""", [name, *ids]).fetchone():
         raise ValueError(f"{name} is already a category")
+    twin = con.execute(
+        """SELECT id FROM metrics WHERE section_id = ? AND archived_at IS NULL
+           AND metric_type = 'numeric' AND lower(name) = lower(?) AND id <> ?""",
+        (parent["section_id"], name, parent_id)).fetchone()
+    if twin:
+        link_category(con, slot, twin["id"])
+        return twin["id"]
     mx = con.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM metrics "
                      "WHERE section_id = ?", (parent["section_id"],)).fetchone()["n"]
     cur = con.execute(
@@ -259,6 +268,23 @@ def add_category(con: sqlite3.Connection, slot: str, name: str,
          min(parent["start_week"], wk.current_week(now).isoformat()), mx))
     _save_ids(con, slot, ids + [cur.lastrowid])
     return cur.lastrowid
+
+
+def link_category(con: sqlite3.Connection, slot: str, metric_id: int) -> None:
+    """Count an existing metric as a part of the slot. It takes the slot
+    metric's rollup: a part that is totalled over a month beside a total that
+    is averaged reads four times too big in the month column."""
+    parent_id = resolve_slots(con).get(slot)
+    m = con.execute("SELECT * FROM metrics WHERE id = ? AND archived_at IS NULL "
+                    "AND metric_type = 'numeric'", (metric_id,)).fetchone()
+    if slot not in BREAKDOWN_SLOTS or parent_id is None or m is None or m["id"] == parent_id:
+        raise ValueError("That number cannot be counted here")
+    ids = [int(p) for p in (dbm.get_setting(con, breakdown_key(slot)) or "").split(",")
+           if p.strip().isdigit()]
+    if metric_id not in ids:
+        _save_ids(con, slot, ids + [metric_id])
+    con.execute("UPDATE metrics SET rollup = (SELECT rollup FROM metrics WHERE id = ?) "
+                "WHERE id = ?", (parent_id, metric_id))
 
 
 def remove_category(con: sqlite3.Connection, slot: str, metric_id: int) -> None:

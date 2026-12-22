@@ -7,6 +7,7 @@ import sqlite3
 from datetime import date, datetime
 from typing import Optional
 
+from . import automrr
 from . import db as dbm
 from . import grid as gridm
 from . import scoring as sc
@@ -17,7 +18,9 @@ def save_value(con: sqlite3.Connection, metric: sqlite3.Row, week: date,
                raw: str, *, source: str, user_id: Optional[int]) -> None:
     """Validate one typed value against the metric's type and store it.
     Accepts human forms ("$1,500", "80%", "yes", "g"); empty clears a numeric
-    entry. Raises ValueError with a user-showable message on bad input."""
+    entry. Raises ValueError with a user-showable message on bad input, and
+    automrr.Computed (a ValueError) for a number that works itself out."""
+    automrr.refuse_typed(con, metric["id"], week)
     if metric["metric_type"] == "status":
         v = raw.strip().upper()
         if v not in ("R", "Y", "G"):
@@ -76,9 +79,11 @@ def missing_due_metrics(con: sqlite3.Connection, user_id: int,
                         now: datetime) -> list[sqlite3.Row]:
     """Live metrics this user owns that still have no entry for the due week
     (the last closed week). Drives /checkin emphasis, the login redirect, the
-    nav badge, and the Slack nudge DMs."""
-    due = wk.last_closed_week(now).isoformat()
-    return con.execute(
+    nav badge, and the Slack nudge DMs. Leaves out what nobody has to type
+    (automrr.settled): MRR that adds itself up, a client keeping its amount."""
+    due_week = wk.last_closed_week(now)
+    due = due_week.isoformat()
+    rows = con.execute(
         """SELECT m.* FROM metrics m
            JOIN sections s ON s.id = m.section_id
            WHERE m.dri_user_id = ? AND m.archived_at IS NULL
@@ -87,3 +92,7 @@ def missing_due_metrics(con: sqlite3.Connection, user_id: int,
                              WHERE e.metric_id = m.id AND e.week_start = ?)
            ORDER BY s.sort_order, m.sort_order, m.id""",
         (user_id, due, due)).fetchall()
+    if not rows:
+        return rows
+    settled = automrr.settled(con, due_week)
+    return [m for m in rows if m["id"] not in settled]

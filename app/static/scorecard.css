@@ -555,6 +555,17 @@ dialog.qe .qe-num input:focus {
 .qe-step:active { background: var(--accent-muted); }
 .qe-step:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .qe-hint { margin: -2px 0 0; font-size: 13px; color: var(--slate); }
+/* A number nobody types: what it adds up from, each part opening its own box. */
+.qe-auto { margin: 0; font-size: 15px; color: var(--ink); }
+.qe-parts { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--pearl); }
+.qe-part {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  width: 100%; min-height: 44px; padding: 0 4px; border: none; cursor: pointer;
+  border-bottom: 1px solid var(--pearl); background: none; color: var(--ink);
+  font: inherit; font-size: 14.5px; text-align: left;
+}
+.qe-part:hover { background: var(--ivory); }
+.qe-part:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .qe-save {
   height: 52px; border: none; border-radius: var(--radius-md);
   background: var(--navy); color: #fff; cursor: pointer;

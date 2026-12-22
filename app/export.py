@@ -20,6 +20,7 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Iterable, Optional
 
+from . import automrr
 from . import scoring as sc
 from . import weeks as wk
 from .grid import GridVM, _metric_info, plain_value
@@ -87,6 +88,11 @@ def history_rows(con: sqlite3.Connection, m: sqlite3.Row,
            LEFT JOIN users u ON u.id = e.entered_by_user_id
            LEFT JOIN api_tokens t ON t.id = e.entered_by_token_id
            WHERE e.metric_id = ?""", (m["id"],))}
+    # A worked-out number has no writer: its source is "auto", and the row
+    # that a person may once have typed for the week is not what is shown.
+    entries |= {w: {"value_numeric": f.value, "value_status": None, "source": "auto",
+                    "updated_at": "", "user_name": "", "token_name": ""}
+                for (mid, w), f in automrr.fill(con, now).items() if mid == m["id"]}
     out = []
     w, cur = info.start_week, wk.current_week(now, tz)
     while w <= cur:

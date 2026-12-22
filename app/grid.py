@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 from functools import partial
 from typing import Optional
 
+from . import automrr
 from . import scoring as sc
 from . import weeks as wk
 
@@ -26,6 +27,10 @@ class Cell:
     # export state exactly what cell_state compared against.
     target: Optional[float] = None
     pace: Optional[float] = None
+    # Set when nobody typed this number (app/automrr.py): 'carried' from
+    # auto_since, or worked out as the 'total' or the week's 'change'.
+    auto: str = ""
+    auto_since: Optional[date] = None
 
 
 @dataclass
@@ -222,6 +227,11 @@ def build_grid(con: sqlite3.Connection, now: datetime,
     ):
         entries[(e["metric_id"], e["week_start"])] = e
 
+    # Numbers nobody types: MRR added up from its clients (app/automrr.py).
+    filled = automrr.fill(con, now)
+    for key, f in filled.items():
+        entries[key] = {"value_numeric": f.value, "value_status": None}
+
     targets: dict[tuple[int, int, int], sc.QuarterTargets] = {}
     for t in con.execute("SELECT * FROM targets"):
         targets[(t["metric_id"], t["year"], t["quarter"])] = sc.QuarterTargets(
@@ -252,6 +262,7 @@ def build_grid(con: sqlite3.Connection, now: datetime,
                 raw = None
                 if ei is not None:
                     raw = ei.value_status if m["metric_type"] == "status" else ei.value_numeric
+                auto = filled.get((m["id"], w.isoformat()))
                 cells.append(Cell(
                     week=w, state=state,
                     display=fmt_value(m["metric_type"], m["unit"], raw),
@@ -259,6 +270,8 @@ def build_grid(con: sqlite3.Connection, now: datetime,
                     editable=(state != sc.CellState.NA),
                     target=target_for(m["id"], w),
                     pace=(sc.pace_fraction(w, now, tz) if w == cur_week else None),
+                    auto=auto.kind if auto else "",
+                    auto_since=auto.since if auto else None,
                 ))
             band_subs = []
             for b in bands:
@@ -1002,17 +1015,18 @@ def build_tv(con: sqlite3.Connection, now: datetime, oto: bool = False) -> TvVM:
             goal = float(get_setting(con, "mrr_goal") or 100000)
         except (TypeError, ValueError):
             goal = 100000.0
-        e = con.execute(
-            """SELECT week_start, value_numeric FROM entries
-               WHERE metric_id = ? AND value_numeric IS NOT NULL
-               ORDER BY week_start DESC LIMIT 1""", (mrr_metric_id,)).fetchone()
+        values = automrr.overlay(con, now, mrr_metric_id, {
+            r["week_start"]: r["value_numeric"] for r in con.execute(
+                "SELECT week_start, value_numeric FROM entries "
+                "WHERE metric_id = ? AND value_numeric IS NOT NULL", (mrr_metric_id,))})
+        newest = max(values, default=None)
         d = con.execute(
             """SELECT u.display_name AS dri FROM metrics m
                LEFT JOIN users u ON u.id = m.dri_user_id WHERE m.id = ?""",
             (mrr_metric_id,)).fetchone()
-        if e and goal > 0:
-            val = e["value_numeric"]
-            week_e = date.fromisoformat(e["week_start"])
+        if newest and goal > 0:
+            val = values[newest]
+            week_e = date.fromisoformat(newest)
             pace = targets_by_metric.get(mrr_metric_id)
             pace_pct, pace_state, delta_display = None, "no-target", "-"
             if pace and pace > 0:
@@ -1333,6 +1347,7 @@ def build_rpe(con: sqlite3.Connection, ceo: CeoVM, now: datetime,
             """SELECT week_start, value_numeric FROM entries
                WHERE metric_id = ? AND week_start >= ? AND value_numeric IS NOT NULL""",
             (row.metric_id, first))}
+        vals = automrr.overlay(con, now, row.metric_id, vals)
     for ym in span:
         mondays = wk.mondays_in_month(*ym)
         expected = [d for d in mondays
@@ -1420,6 +1435,8 @@ class MetricPoint:
     target_display: str
     editable: bool
     is_current: bool
+    auto: str = ""                     # as Cell.auto
+    auto_since: Optional[date] = None
 
 
 @dataclass
@@ -1496,6 +1513,8 @@ def build_metric(con: sqlite3.Connection, metric_id: int, now: datetime,
                for r in con.execute(
                    "SELECT week_start, value_numeric, value_status FROM entries "
                    "WHERE metric_id = ?", (metric_id,))}
+    filled = {w: f for (mid, w), f in automrr.fill(con, now).items() if mid == metric_id}
+    entries |= {w: sc.EntryInfo(f.value, None) for w, f in filled.items()}
     info = _metric_info(m)
 
     points, values = [], []
@@ -1521,7 +1540,9 @@ def build_metric(con: sqlite3.Connection, metric_id: int, now: datetime,
             target_display=(fmt_value("numeric", m["unit"], target)
                             if target is not None else
                             ("G" if m["metric_type"] == "status" else "-")),
-            editable=(state != sc.CellState.NA), is_current=(w == cur_week)))
+            editable=(state != sc.CellState.NA), is_current=(w == cur_week),
+            auto=(filled[w.isoformat()].kind if w.isoformat() in filled else ""),
+            auto_since=(filled[w.isoformat()].since if w.isoformat() in filled else None)))
 
     # The streak walks back from the last closed week, possibly into an
     # earlier quarter than the one on the page: each week is judged by its OWN
@@ -1596,6 +1617,7 @@ def build_target_rows(con: sqlite3.Connection, year: int, quarter: int,
            WHERE m.archived_at IS NULL AND m.metric_type = 'numeric'
            ORDER BY s.sort_order, m.sort_order""").fetchall()
 
+    filled = automrr.fill(con, now)
     rows = []
     for m in metrics:
         t = con.execute(
@@ -1610,6 +1632,8 @@ def build_target_rows(con: sqlite3.Connection, year: int, quarter: int,
                    for r in con.execute(
                        "SELECT week_start, value_numeric, value_status FROM entries "
                        "WHERE metric_id = ?", (m["id"],))}
+        entries |= {w: sc.EntryInfo(f.value, None)
+                    for (mid, w), f in filled.items() if mid == m["id"]}
         info = _metric_info(m)
 
         vals, hit, scored = [], 0, 0

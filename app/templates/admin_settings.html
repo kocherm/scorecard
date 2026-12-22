@@ -173,6 +173,46 @@
     </details>
   </div>
 
+  <div class="set-row" id="mrr-auto" data-find="mrr auto add up calculate clients revenue new mrr change">
+    <div class="set-text">
+      <div class="set-label">MRR adds up from your clients</div>
+      <div class="set-hint">
+        {%- if mrr_auto.cfg %}On since {{ mrr_auto.cfg.since | short_date }}. {{ mrr_auto.total_name }} is {{ mrr_auto.clients|join(' + ') }}. A client keeps its amount until you change it.
+        {%- else %}{{ mrr_auto.total_name or 'MRR' }} becomes the sum of your Revenue parts above, so nobody types it. Older weeks stay as they are.{% endif -%}
+      </div>
+      {% if mrr_auto.cfg %}<div class="set-hint">Client left? Archive their Revenue row. Unlinking it takes them out of past weeks too.</div>{% endif %}
+      {% if mrr_auto_err %}<div class="set-warn">{{ mrr_auto_err }}</div>{% endif %}
+      {% for c in mrr_auto.no_amount %}
+      <div class="set-warn">{{ c.name }} has no amount yet, so it is not in the total. <a href="/m/{{ c.id }}">Open {{ c.name }}</a></div>
+      {% endfor %}
+      {% for m in mrr_auto.unlinked %}
+      <form class="set-warn" method="post" action="/admin/settings/mrr-auto/count">
+        <input type="hidden" name="metric_id" value="{{ m.id }}">
+        {{ m.name }} is not counted. <button class="btn secondary sm" type="submit">Count {{ m.name }}</button>
+      </form>
+      {% endfor %}
+    </div>
+    <div class="set-ctl set-wide">
+      {{ saved_mark('mrr-auto') }}
+      <form class="set-ctl" method="post" action="/admin/settings/mrr-auto">
+        <input type="hidden" name="on" value="1">
+        <label for="mrr-change" class="set-inline">Weekly change</label>
+        <select id="mrr-change" name="change_metric_id" class="set-select">
+          <option value="">Don&rsquo;t work it out</option>
+          {% for gm in goal_metrics if gm.id != mrr_auto.total_id %}
+          <option value="{{ gm.id }}" {% if mrr_auto.change_id == gm.id %}selected{% endif %}>{{ gm.name }}</option>
+          {% endfor %}
+        </select>
+        <button class="btn sm" type="submit">{{ 'Save' if mrr_auto.cfg else 'Turn on' }}</button>
+      </form>
+      {% if mrr_auto.cfg %}
+      <form method="post" action="/admin/settings/mrr-auto">
+        <button class="btn secondary sm" type="submit">Turn off</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+
   <div class="set-row" id="ceo-headcount" data-find="headcount people employees revenue per employee team size">
     <div class="set-text">
       <div class="set-label">Headcount</div>
